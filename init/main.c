@@ -1032,12 +1032,40 @@ static void __init print_kernel_cmdline(const char *cmdline)
 		pr_notice("%s%s\n", KERNEL_CMDLINE_PREFIX, cmdline);
 }
 
+
+#ifdef RAPHAEL_RESET_AT
+/*
+ * raphael bring-up (debug only): reset through PSCI SYSTEM_RESET at boot
+ * point RAPHAEL_RESET_AT, so a phone without a serial port shows how far
+ * the kernel got (a self-reset keeps DDR, so ramoops survives too).
+ */
+#include <linux/delay.h>
+static void __init __no_stack_protector raphael_reset_point(int point)
+{
+	register unsigned long x0 asm("x0");
+
+	if (point != RAPHAEL_RESET_AT)
+		return;
+	if (point >= 4) {
+		pr_emerg("raphael: reset point %d reached\n", point);
+		mdelay(200);
+	}
+	x0 = 0x84000009;	/* PSCI_0_2_FN_SYSTEM_RESET */
+	asm volatile("smc #0" : "+r"(x0) : : "memory");
+	for (;;)
+		;
+}
+#else
+static inline void raphael_reset_point(int point) { }
+#endif
+
 asmlinkage __visible __init __no_sanitize_address __noreturn __no_stack_protector
 void start_kernel(void)
 {
 	char *command_line;
 	char *after_dashes;
 
+	raphael_reset_point(1);
 	set_task_stack_end_magic(&init_task);
 	smp_setup_processor_id();
 	debug_objects_early_init();
@@ -1059,6 +1087,7 @@ void start_kernel(void)
 	setup_arch_task_struct_size();
 #endif
 	setup_arch(&command_line);
+	raphael_reset_point(2);
 	/* Static keys and static calls are needed by LSMs */
 	jump_label_init();
 	static_call_init();
@@ -1098,6 +1127,7 @@ void start_kernel(void)
 	sort_main_extable();
 	trap_init();
 	mm_core_init();
+	raphael_reset_point(3);
 	poking_init();
 	ftrace_init();
 
@@ -1174,6 +1204,7 @@ void start_kernel(void)
 	 * this. But we do want output early, in case something goes wrong.
 	 */
 	console_init();
+	raphael_reset_point(4);
 	if (panic_later)
 		panic("Too many boot %s vars at `%s'", panic_later,
 		      panic_param);
@@ -1714,7 +1745,9 @@ static noinline void __init kernel_init_freeable(void)
 	padata_init();
 	page_alloc_init_late();
 
+	raphael_reset_point(5);
 	do_basic_setup();
+	raphael_reset_point(6);
 
 	kunit_run_all_tests();
 
