@@ -63,4 +63,7 @@ CFLAGS_version-timestamp.o := -include include/generated/utsversion.h
 # raphael bring-up (debug only): make RAPHAEL_RESET_AT=<1..6>
 ifneq ($(RAPHAEL_RESET_AT),)
 CFLAGS_main.o += -DRAPHAEL_RESET_AT=$(RAPHAEL_RESET_AT)
+ifneq ($(RAPHAEL_WARM_ONLY),)
+CFLAGS_main.o += -DRAPHAEL_WARM_ONLY
+endif
 endif

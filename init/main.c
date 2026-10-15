@@ -1058,9 +1058,11 @@ static void __init __no_stack_protector raphael_reset_point(int point)
 		x0 = 0xc4000012;
 		asm volatile("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2) : : "memory");
 	}
+#ifndef RAPHAEL_WARM_ONLY
 	/* Not supported: fall back to the cold PSCI_0_2_FN_SYSTEM_RESET */
 	x0 = 0x84000009;
 	asm volatile("smc #0" : "+r"(x0) : : "memory");
+#endif
 	for (;;)
 		;
 }
