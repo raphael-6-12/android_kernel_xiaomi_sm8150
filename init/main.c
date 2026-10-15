@@ -1050,7 +1050,16 @@ static void __init __no_stack_protector raphael_reset_point(int point)
 		pr_emerg("raphael: reset point %d reached\n", point);
 		mdelay(200);
 	}
-	x0 = 0x84000009;	/* PSCI_0_2_FN_SYSTEM_RESET */
+	{
+		/* PSCI 1.1 SYSTEM_RESET2, SYSTEM_WARM_RESET: keeps DDR for ramoops */
+		register unsigned long x1 asm("x1") = 0;
+		register unsigned long x2 asm("x2") = 0;
+
+		x0 = 0xc4000012;
+		asm volatile("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2) : : "memory");
+	}
+	/* Not supported: fall back to the cold PSCI_0_2_FN_SYSTEM_RESET */
+	x0 = 0x84000009;
 	asm volatile("smc #0" : "+r"(x0) : : "memory");
 	for (;;)
 		;
