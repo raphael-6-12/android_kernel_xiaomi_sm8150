@@ -60,15 +60,36 @@ struct kgsl_iommu_addr_entry {
 
 static struct kmem_cache *addr_entry_cache;
 
-/* These are dummy TLB ops for the io-pgtable instances */
+static void kgsl_iommu_flush_tlb(struct kgsl_mmu *mmu);
 
+/*
+ * TLB ops for the per-process io-pgtable instances (cookie: the kgsl_iommu_pt).
+ *
+ * The CLO kernel's io-pgtable is told to skip TLB maintenance and KGSL flushes
+ * the whole context bank after every unmap. The upstream io-pgtable, though,
+ * calls tlb_flush_walk() right before it frees a last-level table that an
+ * unmap emptied, and frees the page straight after: with an empty callback
+ * the SMMU walk cache could still point into that page (already back in the
+ * page allocator, and possibly reused) until KGSL's flush at the end of the
+ * unmap. Invalidate the GPU context bank there. All per-process pagetables
+ * share the context bank's ASID, so this is a TLBIASID on CB0 + sync.
+ * Leaf entries need nothing per page: _iopgtbl_unmap() flushes once at the end.
+ */
 static void _tlb_flush_all(void *cookie)
 {
+	struct kgsl_iommu_pt *pt = cookie;
+
+	/* iommu_flush_iotlb_all() may runtime-resume the SMMU (sleeps) */
+	if (!pt || !pt->base.mmu || !preemptible())
+		return;
+
+	kgsl_iommu_flush_tlb(pt->base.mmu);
 }
 
 static void _tlb_flush_walk(unsigned long iova, size_t size,
 		size_t granule, void *cookie)
 {
+	_tlb_flush_all(cookie);
 }
 
 static void _tlb_add_page(struct iommu_iotlb_gather *gather,
@@ -359,7 +380,6 @@ static void kgsl_iommu_send_tlb_hint(struct kgsl_mmu *mmu, u32 tlb_hint)
 	struct kgsl_device *device = KGSL_MMU_DEVICE(mmu);
 	struct kgsl_iommu *iommu = &mmu->iommu;
 	bool skip_tlb_mgnt = tlb_hint & KGSL_MMU_TLB_HINT_SKIP_MGNT;
-	bool skip_tlb_flush = tlb_hint & KGSL_MMU_TLB_HINT_SKIP_FLUSH;
 
 	/*
 	 * Send skip TLB hints for user context, LPAC context, and GMU domains
@@ -378,8 +398,13 @@ static void kgsl_iommu_send_tlb_hint(struct kgsl_mmu *mmu, u32 tlb_hint)
 	 * TLB operations are skipped during slumber. Incase CX doesn't
 	 * go down, it can result in incorrect translations due to stale
 	 * TLB entries. Flush TLB before boot up to ensure fresh start.
+	 *
+	 * raphael 6.12: qcom_skip_tlb_management() is a no-op on the upstream
+	 * SMMU, and whether CX really collapsed is only inferred from a genpd
+	 * notifier (the SMMU's own runtime PM can keep the GDSC up). One
+	 * TLBIASID per GPU power-up is cheap: always start from a clean TLB.
 	 */
-	if (!skip_tlb_mgnt && !skip_tlb_flush)
+	if (!skip_tlb_mgnt)
 		kgsl_iommu_flush_tlb(mmu);
 }
 
@@ -1502,7 +1527,6 @@ static int kgsl_iopgtbl_alloc(struct kgsl_iommu_context *ctx, struct kgsl_iommu_
 {
 	struct adreno_smmu_priv *adreno_smmu = dev_get_drvdata(&ctx->pdev->dev);
 	const struct io_pgtable_cfg *cfg = NULL;
-	void *domain = (void *)adreno_smmu->cookie;
 
 	if (adreno_smmu->cookie)
 		cfg = adreno_smmu->get_ttbr1_cfg(adreno_smmu->cookie);
@@ -1514,7 +1538,8 @@ static int kgsl_iopgtbl_alloc(struct kgsl_iommu_context *ctx, struct kgsl_iommu_
 	pt->info.cfg = *cfg;
 	pt->info.cfg.quirks &= ~IO_PGTABLE_QUIRK_ARM_TTBR1;
 	pt->info.cfg.tlb = &kgsl_iopgtbl_tlb_ops;
-	pt->pgtbl_ops = qcom_alloc_io_pgtable_ops(QCOM_ARM_64_LPAE_S1, &pt->info, domain);
+	/* The TLB ops get the pagetable, see _tlb_flush_all() */
+	pt->pgtbl_ops = qcom_alloc_io_pgtable_ops(QCOM_ARM_64_LPAE_S1, &pt->info, pt);
 
 	if (!pt->pgtbl_ops)
 		return -ENOMEM;
