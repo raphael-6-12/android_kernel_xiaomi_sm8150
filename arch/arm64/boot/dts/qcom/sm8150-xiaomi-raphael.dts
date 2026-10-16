@@ -1331,9 +1331,13 @@
  * (bisect 2026-10-16: P3 boots, P3 + camera merge hangs before USB, also
  * with camera.disable=1). Kept out until that is fixed.
  */
-#ifdef RAPHAEL_CAMERA
+#if defined(RAPHAEL_CAMERA)
 #include "sm8150-xiaomi-raphael-camera.dtsi"
 #include "sm8150-xiaomi-raphael-camera-sensor.dtsi"
+#elif defined(RAPHAEL_CAMCC_ONLY)
+&camcc {
+	status = "okay";
+};
 #endif
 #include "sm8150-xiaomi-raphael-vidc.dtsi"
 #include "sm8150-xiaomi-raphael-audio.dtsi"
