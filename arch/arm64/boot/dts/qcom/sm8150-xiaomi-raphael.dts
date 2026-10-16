@@ -1331,6 +1331,20 @@
  * (bisect 2026-10-16: P3 boots, P3 + camera merge hangs before USB, also
  * with camera.disable=1). Kept out until that is fixed.
  */
+/*
+ * MMCX vote from early boot, as msm-5.4's mmcx.lvl proxy (TURBO until late
+ * boot) and the 4.14/5.4 LOW_SVS minimum: without it camcc/videocc runtime
+ * suspend drops the only Linux MMCX vote and the display/MMSS lose power.
+ */
+/ {
+	mmcx-hold {
+		compatible = "xiaomi,raphael-mmcx-hold";
+		power-domains = <&rpmhpd SM8150_MMCX>;
+		xiaomi,boot-level = <RPMH_REGULATOR_LEVEL_TURBO>;
+		xiaomi,floor-level = <RPMH_REGULATOR_LEVEL_NOM>;
+	};
+};
+
 #if defined(RAPHAEL_CAMERA)
 #include "sm8150-xiaomi-raphael-camera.dtsi"
 #include "sm8150-xiaomi-raphael-camera-sensor.dtsi"
