@@ -13,6 +13,19 @@
 #include <dt-bindings/power/qcom,rpmhpd.h>
 
 /*
+ * Boot-hang bisect: RAPHAEL_CAMERA_STAGE limits how much of the camera DT
+ * goes in (default: all of it).
+ *   0  camera rails only
+ *   1  + camcc
+ *   2  + GDSC regulators, req-mgr/sync, CSIPHY, CCI, camera SMMU, CPAS, CDM
+ *   3  + IFE/CSID, ICP (A5/IPE/BPS), JPEG, FD, LRME
+ *   9  + sensors, actuators, EEPROMs (sm8150-xiaomi-raphael-camera-sensor.dtsi)
+ */
+#ifndef RAPHAEL_CAMERA_STAGE
+#define RAPHAEL_CAMERA_STAGE 9
+#endif
+
+/*
  * Camera rails, msm-5.4 ranges (sm8150-regulator.dtsi; L17 as
  * raphael-sm8150-camera-sensor.dtsi sets it). Not always-on: the camera
  * driver votes them while a sensor is powered. Declared here, not in
@@ -63,6 +76,7 @@
 	};
 };
 
+#if RAPHAEL_CAMERA_STAGE >= 2
 /*
  * msm-5.4 modelled the camera GDSCs as regulators; upstream they are
  * camcc power domains. These regulators switch the domains, so the
@@ -164,10 +178,16 @@
 	};
 };
 
+#endif
+
+#if RAPHAEL_CAMERA_STAGE >= 1
 &camcc {
 	status = "okay";
 };
 
+#endif
+
+#if RAPHAEL_CAMERA_STAGE >= 2
 &tlmm {
 	cci0_active: cci0-active-state {
 		pins = "gpio17", "gpio18";
@@ -910,6 +930,11 @@
 		status = "ok";
 	};
 
+};
+#endif
+
+#if RAPHAEL_CAMERA_STAGE >= 3
+&soc {
 	cam_isp_mgr: qcom,cam-isp {
 		compatible = "qcom,cam-isp";
 		arch-compat = "ife";
@@ -1449,3 +1474,4 @@
 		status = "ok";
 	};
 };
+#endif /* RAPHAEL_CAMERA_STAGE >= 3 */

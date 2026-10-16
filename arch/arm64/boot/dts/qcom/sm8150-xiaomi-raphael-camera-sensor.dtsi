@@ -8,6 +8,9 @@
  * qpnp-flash-v2 sources have no 6.12 driver yet.
  */
 
+/* sm8150-xiaomi-raphael-camera.dtsi: boot-hang bisect stage */
+#if RAPHAEL_CAMERA_STAGE >= 9
+
 / {
 	wide_actuator_regulator: regulator-wide-actuator-regulator {
 		compatible = "regulator-fixed";
@@ -553,3 +556,4 @@
 		clock-rates = <19200000>;
 	};
 };
+#endif /* RAPHAEL_CAMERA_STAGE >= 9 */
