@@ -16,6 +16,17 @@
 #include <dt-bindings/clock/qcom,videocc-sm8150.h>
 #include <dt-bindings/interconnect/qcom,sm8150.h>
 
+/*
+ * Boot-hang bisect: RAPHAEL_VIDEO_STAGE limits how much of the video DT
+ * goes in (default: all of it).
+ *   1  videocc only
+ *   9  + the genpd-supply regulators and msm_vidc
+ */
+#ifndef RAPHAEL_VIDEO_STAGE
+#define RAPHAEL_VIDEO_STAGE 9
+#endif
+
+#if RAPHAEL_VIDEO_STAGE >= 9
 / {
 	vidc_mmcx: vidc-mmcx-supply {
 		compatible = "raphael,genpd-supply";
@@ -45,11 +56,14 @@
 	};
 };
 
+#endif
+
 /* raphael.dts keeps videocc off for early bring-up; video needs it */
 &{/soc/clock-controller@ab00000} {
 	status = "okay";
 };
 
+#if RAPHAEL_VIDEO_STAGE >= 9
 &soc {
 	msm_vidc: qcom,vidc@aa00000 {
 		compatible = "qcom,msm-vidc", "qcom,sm8150-vidc";
@@ -118,3 +132,4 @@
 		};
 	};
 };
+#endif /* RAPHAEL_VIDEO_STAGE >= 9 */
