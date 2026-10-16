@@ -803,6 +803,19 @@ void kgsl_memdesc_init(struct kgsl_device *device,
 	if (!kgsl_mmu_has_feature(device, KGSL_MMU_IO_COHERENT)) {
 		flags &= ~((uint64_t) KGSL_MEMFLAGS_IOCOHERENT);
 
+		/*
+		 * raphael 6.12: the GPU is not IO-coherent here, but the vendor
+		 * Adreno userspace (built for msm-5.4, where it was) does not
+		 * flush its CPU-cached uploads (e.g. the HWUI glyph atlas came
+		 * out empty). Map cached allocations write-combined instead, so
+		 * CPU writes reach memory without any cache maintenance.
+		 */
+		if (kgsl_cachemode_is_cached(flags)) {
+			flags &= ~((uint64_t) KGSL_CACHEMODE_MASK);
+			flags |= FIELD_PREP(KGSL_CACHEMODE_MASK,
+					    KGSL_CACHEMODE_WRITECOMBINE);
+		}
+
 		WARN_ONCE(IS_ENABLED(CONFIG_QCOM_KGSL_IOCOHERENCY_DEFAULT),
 			"I/O coherency is not supported on this target\n");
 	} else if (IS_ENABLED(CONFIG_QCOM_KGSL_IOCOHERENCY_DEFAULT))
