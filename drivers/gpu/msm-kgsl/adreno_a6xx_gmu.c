@@ -3044,6 +3044,12 @@ static void a6xx_perfmon_fn(struct work_struct *work)
 		p.gpu_max_us,
 		cpufreq_quick_get(0) / 1000, cpufreq_quick_get(4) / 1000,
 		cpufreq_quick_get(7) / 1000);
+	pr_warn("kgsl perf: caps max %u thermal %u pmqos %u min %u default %u | devfreq scaling %lu-%lu MHz\n",
+		pwr->max_pwrlevel, READ_ONCE(pwr->thermal_pwrlevel),
+		READ_ONCE(pwr->pmqos_max_pwrlevel), pwr->min_pwrlevel,
+		pwr->default_pwrlevel,
+		df ? df->scaling_min_freq / 1000000 : 0UL,
+		df ? df->scaling_max_freq / 1000000 : 0UL);
 
 	if (a6xx_perfmon_sec)
 		schedule_delayed_work(&a6xx_perfmon_work, a6xx_perfmon_sec * HZ);
