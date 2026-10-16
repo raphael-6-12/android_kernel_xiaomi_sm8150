@@ -2707,7 +2707,7 @@ int a6xx_gmu_probe(struct kgsl_device *device,
 
 	KGSL_GMU_PROBE_STEP("idle state");
 	/* Set up GMU idle state */
-	if (ADRENO_FEATURE(adreno_dev, ADRENO_IFPC)) {
+	if (ADRENO_FEATURE(adreno_dev, ADRENO_IFPC) && !adreno_no_collapse) {
 		gmu->idle_level = GPU_HW_IFPC;
 		adreno_dev->ifpc_hyst = A6X_GMU_LONG_IFPC_HYST;
 		adreno_dev->ifpc_hyst_floor = A6X_GMU_LONG_IFPC_HYST_FLOOR;

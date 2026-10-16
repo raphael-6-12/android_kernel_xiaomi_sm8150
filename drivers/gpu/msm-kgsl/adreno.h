@@ -2326,4 +2326,6 @@ static inline u32 adreno_gmem_size(struct adreno_device *adreno_dev)
 
 	return adreno_dev->gpucore->gmem_size;
 }
+extern bool adreno_no_collapse;
+
 #endif /*__ADRENO_H */

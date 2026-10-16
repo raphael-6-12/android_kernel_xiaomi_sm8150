@@ -1010,6 +1010,9 @@ static int adreno_of_get_power(struct adreno_device *adreno_dev,
 		return ret;
 
 	atomic64_set(&device->pwrctrl.interval_timeout, CONFIG_QCOM_KGSL_IDLE_TIMEOUT);
+	/* DEBUG: msm_kgsl.no_collapse=1 keeps the GPU from ever slumbering */
+	if (adreno_no_collapse)
+		atomic64_set(&device->pwrctrl.interval_timeout, 24 * 3600 * 1000ULL);
 
 	return 0;
 }
@@ -4372,6 +4375,10 @@ static void __exit kgsl_3d_exit(void)
 }
 
 module_param_named(preempt_enable, adreno_preemption_enable, bool, 0600);
+
+/* DEBUG (raphael 6.12): never power-collapse the GPU (no slumber, no IFPC) */
+bool adreno_no_collapse;
+module_param_named(no_collapse, adreno_no_collapse, bool, 0400);
 MODULE_PARM_DESC(preempt_enable, "Enable GPU HW Preemption");
 
 module_param_named(gpu_sku_override, kgsl_gpu_sku_override, uint, 0600);
