@@ -7,6 +7,7 @@
 #include <linux/clk/qcom.h>
 #include <linux/interconnect.h>
 #include <linux/iopoll.h>
+#include <linux/moduleparam.h>
 #include <linux/version.h>
 #if (KERNEL_VERSION(6, 3, 0) <= LINUX_VERSION_CODE)
 #include <linux/firmware/qcom/qcom_scm.h>
@@ -1725,6 +1726,20 @@ int kgsl_pwrctrl_enable_gx_gdsc(struct kgsl_device *device)
 	return ret;
 }
 
+/*
+ * raphael 6.12: msm_kgsl.cx_retain=1 keeps the GPU SMMU runtime-active, and so
+ * the GPU CX GDSC (the SMMU's power domain) on, across slumber, as msm-5.4 did
+ * with qcom,skip-disable on gpu_cx_gdsc: the GMU and GX still power down, but
+ * CX state (SMMU context banks, TZ-programmed SMMU aperture, GBIF, RSCC) is
+ * never lost and the upstream arm-smmu never re-runs arm_smmu_device_reset()
+ * under KGSL. kgsl_pwrctrl_disable_cx_gdsc() then sees the domain stay on and
+ * releases cx_gdsc_gate at once, so the next power-up does not wait 5 s for
+ * a collapse. Writable at runtime (takes effect at the next slumber).
+ */
+static bool kgsl_cx_retain = true;
+module_param_named(cx_retain, kgsl_cx_retain, bool, 0644);
+MODULE_PARM_DESC(cx_retain, "Keep GPU CX/SMMU powered across GPU slumber (raphael)");
+
 void kgsl_pwrctrl_disable_cx_gdsc(struct kgsl_device *device)
 {
 	struct kgsl_pwrctrl *pwr = &device->pwrctrl;
@@ -1734,7 +1749,8 @@ void kgsl_pwrctrl_disable_cx_gdsc(struct kgsl_device *device)
 
 	kgsl_mmu_send_tlb_hint(&device->mmu,
 		KGSL_MMU_TLB_HINT_SKIP_MGNT | KGSL_MMU_TLB_HINT_SKIP_FLUSH);
-	kgsl_iommu_smmu_rpm(&device->mmu, false);
+	if (!READ_ONCE(kgsl_cx_retain))
+		kgsl_iommu_smmu_rpm(&device->mmu, false);
 	reinit_completion(&pwr->cx_gdsc_gate);
 	pwr->cx_gdsc_wait = true;
 
