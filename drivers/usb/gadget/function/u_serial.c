@@ -903,7 +903,7 @@ static void gs_console_complete_out(struct usb_ep *ep, struct usb_request *req)
 		/* normal completion */
 		spin_lock(&cons->lock);
 		req->length = 0;
-		schedule_work(&cons->work);
+		queue_work(system_unbound_wq, &cons->work);
 		spin_unlock(&cons->lock);
 		break;
 	case -ECONNRESET:
@@ -973,7 +973,7 @@ static void gs_console_write(struct console *co,
 		cons->missed += count - n;
 
 	if (cons->req && !cons->req->length)
-		schedule_work(&cons->work);
+		queue_work(system_unbound_wq, &cons->work);
 
 	spin_unlock_irqrestore(&cons->lock, flags);
 }
@@ -1008,7 +1008,7 @@ static int gs_console_connect(struct gs_port *port)
 
 	pr_debug("ttyGS%d: console connected!\n", port->port_num);
 
-	schedule_work(&cons->work);
+	queue_work(system_unbound_wq, &cons->work);
 
 	return 0;
 }
