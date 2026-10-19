@@ -3238,6 +3238,9 @@ hfi_resume_failed:
 	return rc;
 }
 
+/* TEST: set once the A5 never answered HFI init; keep it untouched */
+static bool cam_icp_wedged;
+
 static int cam_icp_mgr_hw_open(void *hw_mgr_priv, void *download_fw_args)
 {
 	struct cam_hw_intf *a5_dev_intf = NULL;
@@ -3254,6 +3257,11 @@ static int cam_icp_mgr_hw_open(void *hw_mgr_priv, void *download_fw_args)
 	if (hw_mgr->fw_download) {
 		CAM_DBG(CAM_ICP, "FW already downloaded");
 		return rc;
+	}
+
+	if (cam_icp_wedged) {
+		CAM_ERR(CAM_ICP, "TEST: ICP wedged, refusing open");
+		return -ENODEV;
 	}
 
 	a5_dev_intf = hw_mgr->a5_dev_intf;
@@ -3275,8 +3283,12 @@ static int cam_icp_mgr_hw_open(void *hw_mgr_priv, void *download_fw_args)
 		goto fw_download_failed;
 
 	rc = cam_icp_mgr_hfi_init(hw_mgr);
-	if (rc)
-		goto hfi_init_failed;
+	if (rc) {
+		/* TEST: skip disable_cpu/deinit/free so the SoC stays up */
+		cam_icp_wedged = true;
+		CAM_ERR(CAM_ICP, "TEST: HFI init failed, leaving ICP as is");
+		return rc;
+	}
 
 	rc = cam_icp_mgr_send_fw_init(hw_mgr);
 	if (rc)
