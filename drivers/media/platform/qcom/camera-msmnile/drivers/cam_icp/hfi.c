@@ -879,6 +879,7 @@ int cam_hfi_init(uint8_t event_driven_mode, struct hfi_mem_info *hfi_mem,
 				status);
 			fw_version = cam_io_r(icp_base + HFI_REG_FW_VERSION);
 			CAM_ERR(CAM_HFI, "fw version : [%x]", fw_version);
+			rc = -EINVAL;
 			goto regions_fail;
 		}
 		retry_cnt++;
@@ -893,6 +894,7 @@ int cam_hfi_init(uint8_t event_driven_mode, struct hfi_mem_info *hfi_mem,
 			"hw version : : [%x], fw version : [%x]",
 			hw_version, fw_version);
 		cam_hfi_dump_init_state(hfi_mem, icp_base);
+		rc = -ETIMEDOUT;
 		goto regions_fail;
 	}
 
