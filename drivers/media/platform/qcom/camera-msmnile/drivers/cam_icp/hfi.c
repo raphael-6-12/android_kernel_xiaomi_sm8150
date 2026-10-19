@@ -644,6 +644,36 @@ int cam_hfi_resume(struct hfi_mem_info *hfi_mem,
 	return rc;
 }
 
+/* TEST: read-only dump of the A5 state when the firmware does not answer */
+static void cam_hfi_dump_init_state(struct hfi_mem_info *hfi_mem,
+	void __iomem *icp_base)
+{
+	CAM_ERR(CAM_HFI,
+		"TEST: nsec_reset %#x a5_control %#x a5_status %#x a2host_status %#x",
+		cam_io_r_mb(icp_base + HFI_REG_A5_CSR_NSEC_RESET),
+		cam_io_r_mb(icp_base + HFI_REG_A5_CSR_A5_CONTROL),
+		cam_io_r_mb(icp_base + HFI_REG_A5_CSR_A5_STATUS),
+		cam_io_r_mb(icp_base + HFI_REG_A5_CSR_A2HOSTINTSTATUS));
+	CAM_ERR(CAM_HFI,
+		"TEST: init_req %#x init_resp %#x qtbl %#x sfr %#x shmem %#x/%#x heap %#x/%#x io %#x/%#x",
+		cam_io_r_mb(icp_base + HFI_REG_HOST_ICP_INIT_REQUEST),
+		cam_io_r_mb(icp_base + HFI_REG_ICP_HOST_INIT_RESPONSE),
+		cam_io_r_mb(icp_base + HFI_REG_QTBL_PTR),
+		cam_io_r_mb(icp_base + HFI_REG_SFR_PTR),
+		cam_io_r_mb(icp_base + HFI_REG_SHARED_MEM_PTR),
+		cam_io_r_mb(icp_base + HFI_REG_SHARED_MEM_SIZE),
+		cam_io_r_mb(icp_base + HFI_REG_UNCACHED_HEAP_PTR),
+		cam_io_r_mb(icp_base + HFI_REG_UNCACHED_HEAP_SIZE),
+		cam_io_r_mb(icp_base + HFI_REG_IO_REGION_IOVA),
+		cam_io_r_mb(icp_base + HFI_REG_IO_REGION_SIZE));
+	CAM_ERR(CAM_HFI, "TEST: host qtbl iova %#x len %#llx, sfr iova %#x len %#llx",
+		hfi_mem->qtbl.iova, (u64)hfi_mem->qtbl.len,
+		hfi_mem->sfr_buf.iova, (u64)hfi_mem->sfr_buf.len);
+	if (hfi_mem->sfr_buf.kva)
+		print_hex_dump(KERN_ERR, "TEST sfr: ", DUMP_PREFIX_OFFSET, 16, 1,
+			(void *)hfi_mem->sfr_buf.kva, 128, true);
+}
+
 int cam_hfi_init(uint8_t event_driven_mode, struct hfi_mem_info *hfi_mem,
 		void __iomem *icp_base, bool debug)
 {
@@ -862,6 +892,7 @@ int cam_hfi_init(uint8_t event_driven_mode, struct hfi_mem_info *hfi_mem,
 		CAM_ERR(CAM_HFI,
 			"hw version : : [%x], fw version : [%x]",
 			hw_version, fw_version);
+		cam_hfi_dump_init_state(hfi_mem, icp_base);
 		goto regions_fail;
 	}
 
