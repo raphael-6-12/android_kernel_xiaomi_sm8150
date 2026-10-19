@@ -39,7 +39,7 @@
 #define HFI_VERSION_INFO_STEP_BMSK   0xFF
 #define HFI_VERSION_INFO_STEP_SHFT  0
 
-#define HFI_MAX_POLL_TRY 5
+#define HFI_MAX_POLL_TRY 100 /* TEST: was 5; find out if the reset is timed from A5 start */
 
 #define HFI_MAX_PC_POLL_TRY 150
 #define HFI_POLL_TRY_SLEEP 1
