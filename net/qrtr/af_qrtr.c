@@ -498,8 +498,10 @@ int qrtr_endpoint_post(struct qrtr_endpoint *ep, const void *data, size_t len)
 		return -EINVAL;
 
 	skb = __netdev_alloc_skb(NULL, len, GFP_ATOMIC | __GFP_NOWARN);
-	if (!skb)
+	if (!skb) {
+		pr_err_ratelimited("qrtr: no skb for a %zu byte packet\n", len);
 		return -ENOMEM;
+	}
 
 	cb = (struct qrtr_cb *)skb->cb;
 
@@ -587,11 +589,17 @@ int qrtr_endpoint_post(struct qrtr_endpoint *ep, const void *data, size_t len)
 	if (cb->type == QRTR_TYPE_RESUME_TX) {
 		qrtr_tx_resume(node, skb);
 	} else {
+		int rc;
+
 		ipc = qrtr_port_lookup(cb->dst_port);
 		if (!ipc)
 			goto err;
 
-		if (sock_queue_rcv_skb(&ipc->sk, skb)) {
+		rc = sock_queue_rcv_skb(&ipc->sk, skb);
+		if (rc) {
+			pr_err_ratelimited("qrtr: dropped type %u %u:%u -> port %u: %d\n",
+					   cb->type, cb->src_node, cb->src_port,
+					   cb->dst_port, rc);
 			qrtr_port_put(ipc);
 			goto err;
 		}
