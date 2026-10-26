@@ -6,6 +6,7 @@
 #include <linux/module.h>
 #include <linux/netlink.h>
 #include <linux/qrtr.h>
+#include <linux/sizes.h>
 #include <linux/termios.h>	/* For TIOCINQ/OUTQ */
 #include <linux/spinlock.h>
 #include <linux/wait.h>
@@ -151,6 +152,18 @@ struct qrtr_tx_flow {
 #define QRTR_TX_FLOW_HIGH	10
 #define QRTR_TX_FLOW_LOW	5
 #define QRTR_TX_RESUME_TIMEOUT	(2 * HZ)
+
+/* Preallocated rx skbs for when the atomic allocation in qrtr_endpoint_post()
+ * fails, as in msm-5.4: a lost control packet or RESUME_TX can wedge a client.
+ */
+#define QRTR_BACKUP_HI_NUM	5
+#define QRTR_BACKUP_HI_SIZE	SZ_16K
+#define QRTR_BACKUP_LO_NUM	20
+#define QRTR_BACKUP_LO_SIZE	SZ_1K
+
+static struct sk_buff_head qrtr_backup_lo;
+static struct sk_buff_head qrtr_backup_hi;
+static struct work_struct qrtr_backup_work;
 
 static int qrtr_local_enqueue(struct qrtr_node *node, struct sk_buff *skb,
 			      int type, struct sockaddr_qrtr *from,
@@ -474,6 +487,54 @@ static void qrtr_node_assign(struct qrtr_node *node, unsigned int nid)
 	spin_unlock_irqrestore(&qrtr_nodes_lock, flags);
 }
 
+static void qrtr_alloc_backup(struct work_struct *work)
+{
+	struct sk_buff *skb;
+
+	while (skb_queue_len(&qrtr_backup_lo) < QRTR_BACKUP_LO_NUM) {
+		skb = alloc_skb(QRTR_BACKUP_LO_SIZE, GFP_KERNEL);
+		if (!skb)
+			break;
+		skb_queue_tail(&qrtr_backup_lo, skb);
+	}
+	while (skb_queue_len(&qrtr_backup_hi) < QRTR_BACKUP_HI_NUM) {
+		skb = alloc_skb(QRTR_BACKUP_HI_SIZE, GFP_KERNEL);
+		if (!skb)
+			break;
+		skb_queue_tail(&qrtr_backup_hi, skb);
+	}
+}
+
+static struct sk_buff *qrtr_get_backup(size_t len)
+{
+	struct sk_buff *skb = NULL;
+
+	if (len <= QRTR_BACKUP_LO_SIZE)
+		skb = skb_dequeue(&qrtr_backup_lo);
+	if (!skb && len <= QRTR_BACKUP_HI_SIZE)
+		skb = skb_dequeue(&qrtr_backup_hi);
+
+	if (skb)
+		queue_work(system_unbound_wq, &qrtr_backup_work);
+
+	return skb;
+}
+
+static void qrtr_backup_init(void)
+{
+	skb_queue_head_init(&qrtr_backup_lo);
+	skb_queue_head_init(&qrtr_backup_hi);
+	INIT_WORK(&qrtr_backup_work, qrtr_alloc_backup);
+	queue_work(system_unbound_wq, &qrtr_backup_work);
+}
+
+static void qrtr_backup_deinit(void)
+{
+	cancel_work_sync(&qrtr_backup_work);
+	skb_queue_purge(&qrtr_backup_lo);
+	skb_queue_purge(&qrtr_backup_hi);
+}
+
 /**
  * qrtr_endpoint_post() - post incoming data
  * @ep: endpoint handle
@@ -499,8 +560,11 @@ int qrtr_endpoint_post(struct qrtr_endpoint *ep, const void *data, size_t len)
 
 	skb = __netdev_alloc_skb(NULL, len, GFP_ATOMIC | __GFP_NOWARN);
 	if (!skb) {
-		pr_err_ratelimited("qrtr: no skb for a %zu byte packet\n", len);
-		return -ENOMEM;
+		skb = qrtr_get_backup(len);
+		pr_err_ratelimited("qrtr: no skb for a %zu byte packet%s\n", len,
+				   skb ? ", using a backup" : "");
+		if (!skb)
+			return -ENOMEM;
 	}
 
 	cb = (struct qrtr_cb *)skb->cb;
@@ -1389,6 +1453,8 @@ static int __init qrtr_proto_init(void)
 	if (rc)
 		goto err_proto;
 
+	qrtr_backup_init();
+
 	rc = qrtr_ns_init();
 	if (rc)
 		goto err_sock;
@@ -1396,6 +1462,7 @@ static int __init qrtr_proto_init(void)
 	return 0;
 
 err_sock:
+	qrtr_backup_deinit();
 	sock_unregister(qrtr_family.family);
 err_proto:
 	proto_unregister(&qrtr_proto);
@@ -1406,6 +1473,7 @@ postcore_initcall(qrtr_proto_init);
 static void __exit qrtr_proto_fini(void)
 {
 	qrtr_ns_remove();
+	qrtr_backup_deinit();
 	sock_unregister(qrtr_family.family);
 	proto_unregister(&qrtr_proto);
 }
