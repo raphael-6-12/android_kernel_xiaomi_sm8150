@@ -777,6 +777,12 @@ int qrtr_ns_init(void)
 		goto err_wq;
 	}
 
+	/* A remote restart floods the control port with BYE, DEL_SERVER and
+	 * NEW_SERVER; don't let a full queue drop any of them (msm-5.4 asks
+	 * for INT_MAX as well).
+	 */
+	sock_set_rcvbuf(qrtr_ns.sock->sk, INT_MAX);
+
 	qrtr_ns.bcast_sq.sq_family = AF_QIPCRTR;
 	qrtr_ns.bcast_sq.sq_node = QRTR_NODE_BCAST;
 	qrtr_ns.bcast_sq.sq_port = QRTR_PORT_CTRL;
