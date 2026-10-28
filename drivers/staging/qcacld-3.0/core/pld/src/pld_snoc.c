@@ -384,8 +384,20 @@ out:
 #define PLD_SNOC_OPS_NAME "pld_snoc"
 #endif
 
+#ifdef CONFIG_PLD_SNOC_ICNSS2
+/* icnss2 matches the registering driver against the platform's device id */
+#define ADRASTEA_DEVICE_ID 0xabcd
+static struct device_info pld_snoc_dev_info[] = {
+	{ "ADRASTEA", ADRASTEA_DEVICE_ID },
+	{ 0 }
+};
+#endif
+
 struct icnss_driver_ops pld_snoc_ops = {
 	.name       = PLD_SNOC_OPS_NAME,
+#ifdef CONFIG_PLD_SNOC_ICNSS2
+	.dev_info   = pld_snoc_dev_info,
+#endif
 	.probe      = pld_snoc_probe,
 	.remove     = pld_snoc_remove,
 	.shutdown   = pld_snoc_shutdown,
