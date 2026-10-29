@@ -130,3 +130,11 @@ SCHED_FEAT(WA_BIAS, true)
 SCHED_FEAT(UTIL_EST, true)
 
 SCHED_FEAT(LATENCY_WARN, false)
+
+#ifdef CONFIG_SCHED_CASS
+/* Use CASS for CFS and RT runqueue selection instead of the stock selection */
+SCHED_FEAT(CASS, true)
+#endif
+
+/* Use the per-cluster tapered DVFS headroom in schedutil instead of a flat 1.25x */
+SCHED_FEAT(SUGOV_HEADROOM_TAPER, true)

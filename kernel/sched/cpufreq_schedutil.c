@@ -252,7 +252,10 @@ unsigned long sugov_effective_cpu_perf(int cpu, unsigned long actual,
 				 unsigned long max)
 {
 	/* Add dvfs headroom to actual utilization */
-	actual = sugov_apply_dvfs_headroom(actual, cpu);
+	if (sched_feat(SUGOV_HEADROOM_TAPER))
+		actual = sugov_apply_dvfs_headroom(actual, cpu);
+	else
+		actual = map_util_perf(actual);
 	/* Actually we don't need to target the max performance */
 	if (actual < max)
 		max = actual;

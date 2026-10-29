@@ -6,10 +6,14 @@
 #ifdef CONFIG_SCHED_CASS
 int cass_select_task_rq_rt(struct task_struct *p, int prev_cpu, int wake_flags);
 
-/* Use CASS. A dummy wrapper ensures the replaced function is still "used". */
-static inline void *select_task_rq_rt_dummy(void)
+/* Use CASS unless the CASS scheduler feature is switched off at runtime */
+static int select_task_rq_rt_cass(struct task_struct *p, int prev_cpu,
+				  int wake_flags)
 {
-	return (void *)select_task_rq_rt;
+	if (sched_feat(CASS))
+		return cass_select_task_rq_rt(p, prev_cpu, wake_flags);
+
+	return select_task_rq_rt(p, prev_cpu, wake_flags);
 }
-#define select_task_rq_rt cass_select_task_rq_rt
+#define select_task_rq_rt select_task_rq_rt_cass
 #endif /* CONFIG_SCHED_CASS */
