@@ -905,6 +905,19 @@ static u32 dsi_panel_dc_gain(u32 bl_lvl)
 	return clamp_t(u32, gain, DSI_DC_GAIN_MIN, DSI_DC_GAIN_MAX);
 }
 
+/* temporary, for tuning: the trim only applies above 60 Hz */
+static bool dsi_panel_crc_trimmed(struct dsi_panel *panel)
+{
+	return panel->cur_mode && panel->cur_mode->timing.refresh_rate > 60 &&
+	       (panel->crc_trim[0] != 255 || panel->crc_trim[1] != 255 ||
+		panel->crc_trim[2] != 255);
+}
+
+static u32 dsi_panel_crc_trim(struct dsi_panel *panel, int channel)
+{
+	return dsi_panel_crc_trimmed(panel) ? panel->crc_trim[channel] : 255;
+}
+
 static int dsi_panel_dc_set_gain(struct dsi_panel *panel, u32 gain)
 {
 	struct dsi_panel_cmd_set *set;
@@ -916,6 +929,8 @@ static int dsi_panel_dc_set_gain(struct dsi_panel *panel, u32 gain)
 	if (panel->dc_applied && panel->dc_gain == gain)
 		return 0;
 
+	/* temporary: per-channel trim for the modes above 60 Hz */
+
 	if (!panel->cur_mode || !panel->cur_mode->priv_info)
 		return -EINVAL;
 
@@ -926,7 +941,8 @@ static int dsi_panel_dc_set_gain(struct dsi_panel *panel, u32 gain)
 
 	lut = (u8 *)set->cmds[DSI_DC_CRC_LUT_CMD].msg.tx_buf + 1;
 	for (i = 0; i < DSI_DC_CRC_LUT_LEN; i++)
-		lut[i] = dsi_dc_crc_mask[i] ? gain : 0;
+		lut[i] = dsi_dc_crc_mask[i] ?
+			 gain * dsi_panel_crc_trim(panel, i % 3) / 255 : 0;
 
 	/* one transfer per level: this runs on every brightness step */
 	for (i = 0; i < ARRAY_SIZE(dsi_dc_crc_seq); i++) {
@@ -969,6 +985,7 @@ static int dsi_panel_dc_crc_off(struct dsi_panel *panel)
 	}
 
 	panel->dc_applied = false;
+	panel->dc_level = 0;
 	return 0;
 }
 
@@ -979,16 +996,25 @@ static int dsi_panel_dc_crc_off(struct dsi_panel *panel)
 static int dsi_panel_update_dc_backlight(struct dsi_panel *panel, u32 bl_lvl)
 {
 	struct dsi_backlight_config *bl = &panel->bl_config;
-	bool at_threshold = panel->dc_applied;
+	bool crc_ok = bl_lvl && !panel->hbm_user && !panel->hbm_auto &&
+		      !panel->fod_hbm_active;
+	bool dc = crc_ok && panel->dc_user && bl_lvl <= bl->dc_threshold;
+	u32 level = dc ? bl->dc_threshold : bl_lvl;
 	int rc;
 
 	panel->dc_bl = bl_lvl;
 
-	if (panel->dc_user && bl_lvl && bl_lvl <= bl->dc_threshold &&
-	    !panel->hbm_user && !panel->hbm_auto && !panel->fod_hbm_active &&
-	    !dsi_panel_dc_set_gain(panel, dsi_panel_dc_gain(bl_lvl)))
-		return at_threshold ? 0 :
-		       dsi_panel_update_backlight(panel, bl->dc_threshold);
+	if ((dc || (crc_ok && dsi_panel_crc_trimmed(panel))) &&
+	    !dsi_panel_dc_set_gain(panel, dc ? dsi_panel_dc_gain(bl_lvl) :
+				   DSI_DC_GAIN_MAX)) {
+		if (panel->dc_level == level)
+			return 0;
+
+		rc = dsi_panel_update_backlight(panel, level);
+		if (!rc)
+			panel->dc_level = level;
+		return rc;
+	}
 
 	rc = dsi_panel_update_backlight(panel, bl_lvl);
 
@@ -998,7 +1024,8 @@ static int dsi_panel_update_dc_backlight(struct dsi_panel *panel, u32 bl_lvl)
 /* Re-evaluate DC dimming after something other than the brightness changed */
 static int dsi_panel_refresh_dc(struct dsi_panel *panel)
 {
-	if ((!panel->dc_user && !panel->dc_applied) || !panel->dc_bl ||
+	if ((!panel->dc_user && !panel->dc_applied &&
+	     !dsi_panel_crc_trimmed(panel)) || !panel->dc_bl ||
 	    panel->doze_enabled)
 		return 0;
 
@@ -1016,6 +1043,15 @@ int dsi_panel_set_dc(struct dsi_panel *panel, bool status)
 		panel->dc_user = old;
 
 	return rc;
+}
+
+/* temporary, for tuning */
+int dsi_panel_set_crc_trim(struct dsi_panel *panel, const u8 *trim)
+{
+	memcpy(panel->crc_trim, trim, sizeof(panel->crc_trim));
+	panel->dc_gain = 0;
+
+	return dsi_panel_refresh_dc(panel);
 }
 
 int dsi_panel_set_fod_hbm(struct dsi_panel *panel, bool status)
@@ -3840,6 +3876,8 @@ static int dsi_panel_parse_bl_config(struct dsi_panel *panel)
 		panel->bl_config.hbm_threshold = 0;
 	else
 		panel->bl_config.hbm_threshold = val;
+
+	memset(panel->crc_trim, 255, sizeof(panel->crc_trim));
 
 	/* 0: no DC dimming */
 	if (utils->read_u32(utils->data, "qcom,mdss-dsi-panel-dc-threshold",
@@ -7776,6 +7814,10 @@ int dsi_panel_switch(struct dsi_panel *panel)
 		DSI_ERR("[%s] failed to send DSI_CMD_SET_TIMING_SWITCH cmds, rc=%d\n",
 		       panel->name, rc);
 
+	/* each timing has its own CRC set, and the trim depends on the rate */
+	panel->dc_gain = 0;
+	dsi_panel_refresh_dc(panel);
+
 	mutex_unlock(&panel->panel_lock);
 	return rc;
 }
@@ -7939,6 +7981,7 @@ int dsi_panel_disable(struct dsi_panel *panel)
 		}
 	}
 	panel->dc_applied = false;
+	panel->dc_level = 0;
 	panel->panel_initialized = false;
 	panel->power_mode = SDE_MODE_DPMS_OFF;
 
