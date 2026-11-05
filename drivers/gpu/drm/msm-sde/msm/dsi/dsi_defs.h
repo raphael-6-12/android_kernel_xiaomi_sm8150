@@ -801,6 +801,10 @@ struct dsi_display_mode_priv_info {
 	u32 *phy_timing_val;
 	u32 phy_timing_len;
 
+	/* the panel is only tuned for one rate: correct the others */
+	u8 crc_trim[3];
+	u32 bl_scale;
+
 	u32 panel_jitter_numer;
 	u32 panel_jitter_denom;
 	u32 panel_prefill_lines;

@@ -905,17 +905,28 @@ static u32 dsi_panel_dc_gain(u32 bl_lvl)
 	return clamp_t(u32, gain, DSI_DC_GAIN_MIN, DSI_DC_GAIN_MAX);
 }
 
-/* temporary, for tuning: the trim only applies above 60 Hz */
 static bool dsi_panel_crc_trimmed(struct dsi_panel *panel)
 {
-	return panel->cur_mode && panel->cur_mode->timing.refresh_rate > 60 &&
-	       (panel->crc_trim[0] != 255 || panel->crc_trim[1] != 255 ||
-		panel->crc_trim[2] != 255);
+	struct dsi_display_mode_priv_info *priv;
+
+	if (!panel->cur_mode || !panel->cur_mode->priv_info)
+		return false;
+
+	priv = panel->cur_mode->priv_info;
+	return priv->crc_trim[0] != 255 || priv->crc_trim[1] != 255 ||
+	       priv->crc_trim[2] != 255;
 }
 
-static u32 dsi_panel_crc_trim(struct dsi_panel *panel, int channel)
+/* The brightness in the current mode, per the mode's level scale */
+static u32 dsi_panel_mode_level(struct dsi_panel *panel, u32 bl_lvl)
 {
-	return dsi_panel_crc_trimmed(panel) ? panel->crc_trim[channel] : 255;
+	u32 level;
+
+	if (!panel->cur_mode || !panel->cur_mode->priv_info)
+		return bl_lvl;
+
+	level = bl_lvl * panel->cur_mode->priv_info->bl_scale / 1000;
+	return max(level, panel->bl_config.bl_min_level);
 }
 
 static int dsi_panel_dc_set_gain(struct dsi_panel *panel, u32 gain)
@@ -929,7 +940,6 @@ static int dsi_panel_dc_set_gain(struct dsi_panel *panel, u32 gain)
 	if (panel->dc_applied && panel->dc_gain == gain)
 		return 0;
 
-	/* temporary: per-channel trim for the modes above 60 Hz */
 
 	if (!panel->cur_mode || !panel->cur_mode->priv_info)
 		return -EINVAL;
@@ -942,7 +952,7 @@ static int dsi_panel_dc_set_gain(struct dsi_panel *panel, u32 gain)
 	lut = (u8 *)set->cmds[DSI_DC_CRC_LUT_CMD].msg.tx_buf + 1;
 	for (i = 0; i < DSI_DC_CRC_LUT_LEN; i++)
 		lut[i] = dsi_dc_crc_mask[i] ?
-			 gain * dsi_panel_crc_trim(panel, i % 3) / 255 : 0;
+			 gain * panel->cur_mode->priv_info->crc_trim[i % 3] / 255 : 0;
 
 	/* one transfer per level: this runs on every brightness step */
 	for (i = 0; i < ARRAY_SIZE(dsi_dc_crc_seq); i++) {
@@ -1003,6 +1013,8 @@ static int dsi_panel_update_dc_backlight(struct dsi_panel *panel, u32 bl_lvl)
 	int rc;
 
 	panel->dc_bl = bl_lvl;
+	if (bl_lvl)
+		level = dsi_panel_mode_level(panel, level);
 
 	if ((dc || (crc_ok && dsi_panel_crc_trimmed(panel))) &&
 	    !dsi_panel_dc_set_gain(panel, dc ? dsi_panel_dc_gain(bl_lvl) :
@@ -1016,7 +1028,9 @@ static int dsi_panel_update_dc_backlight(struct dsi_panel *panel, u32 bl_lvl)
 		return rc;
 	}
 
-	rc = dsi_panel_update_backlight(panel, bl_lvl);
+	/* HBM and HBM-FOD run at the panel's own levels */
+	rc = dsi_panel_update_backlight(panel, crc_ok ?
+			dsi_panel_mode_level(panel, bl_lvl) : bl_lvl);
 
 	return rc ? rc : dsi_panel_dc_crc_off(panel);
 }
@@ -1043,15 +1057,6 @@ int dsi_panel_set_dc(struct dsi_panel *panel, bool status)
 		panel->dc_user = old;
 
 	return rc;
-}
-
-/* temporary, for tuning */
-int dsi_panel_set_crc_trim(struct dsi_panel *panel, const u8 *trim)
-{
-	memcpy(panel->crc_trim, trim, sizeof(panel->crc_trim));
-	panel->dc_gain = 0;
-
-	return dsi_panel_refresh_dc(panel);
 }
 
 int dsi_panel_set_fod_hbm(struct dsi_panel *panel, bool status)
@@ -3877,8 +3882,6 @@ static int dsi_panel_parse_bl_config(struct dsi_panel *panel)
 	else
 		panel->bl_config.hbm_threshold = val;
 
-	memset(panel->crc_trim, 255, sizeof(panel->crc_trim));
-
 	/* 0: no DC dimming */
 	if (utils->read_u32(utils->data, "qcom,mdss-dsi-panel-dc-threshold",
 			    &panel->bl_config.dc_threshold))
@@ -3939,6 +3942,23 @@ static int dsi_panel_parse_bl_config(struct dsi_panel *panel)
 
 error:
 	return rc;
+}
+
+static void dsi_panel_parse_mode_correction(struct dsi_display_mode *mode,
+		struct dsi_parser_utils *utils)
+{
+	struct dsi_display_mode_priv_info *priv_info = mode->priv_info;
+	u32 trim[3], i;
+
+	if (utils->read_u32_array(utils->data, "qcom,mdss-dsi-panel-crc-trim",
+				  trim, 3))
+		trim[0] = trim[1] = trim[2] = 255;
+	for (i = 0; i < 3; i++)
+		priv_info->crc_trim[i] = min_t(u32, trim[i], 255);
+
+	if (utils->read_u32(utils->data, "qcom,mdss-dsi-panel-bl-scale",
+			    &priv_info->bl_scale) || !priv_info->bl_scale)
+		priv_info->bl_scale = 1000;
 }
 
 static int dsi_panel_parse_phy_timing(struct dsi_display_mode *mode,
@@ -6077,6 +6097,8 @@ int dsi_panel_get_mode(struct dsi_panel *panel,
 		if (rc)
 			DSI_ERR(
 			"failed to parse panel jitter config, rc=%d\n", rc);
+
+		dsi_panel_parse_mode_correction(mode, utils);
 
 		rc = dsi_panel_parse_phy_timing(mode, utils);
 		if (rc) {

@@ -6675,65 +6675,6 @@ unlock:
 	return rc ? rc : count;
 }
 
-/* crc_trim (0644): temporary, "R G B" 0..255 trim for the modes above 60 Hz */
-static ssize_t crc_trim_show(struct device *dev, struct device_attribute *attr,
-			     char *buf)
-{
-	struct dsi_display *display = dev_get_drvdata(dev);
-	u8 *t;
-
-	if (!display || !display->panel)
-		return -EINVAL;
-	t = display->panel->crc_trim;
-
-	return sysfs_emit(buf, "%u %u %u\n", t[0], t[1], t[2]);
-}
-
-static ssize_t crc_trim_store(struct device *dev, struct device_attribute *attr,
-			      const char *buf, size_t count)
-{
-	struct dsi_display *display = dev_get_drvdata(dev);
-	struct dsi_panel *panel;
-	u32 r, g, b;
-	u8 trim[3];
-	int rc;
-
-	if (!display || !display->panel)
-		return -EINVAL;
-	panel = display->panel;
-
-	if (sscanf(buf, "%u %u %u", &r, &g, &b) != 3 || r > 255 || g > 255 ||
-	    b > 255)
-		return -EINVAL;
-	trim[0] = r;
-	trim[1] = g;
-	trim[2] = b;
-
-	dsi_panel_acquire_panel_lock(panel);
-	if (!panel->panel_initialized ||
-	    panel->power_mode == SDE_MODE_DPMS_LP1 ||
-	    panel->power_mode == SDE_MODE_DPMS_LP2) {
-		rc = -EAGAIN;
-		goto unlock;
-	}
-
-	rc = dsi_display_clk_ctrl(display->dsi_clk_handle,
-				  DSI_CORE_CLK | DSI_LINK_CLK, DSI_CLK_ON);
-	if (rc) {
-		DSI_ERR("crc_trim: failed to enable DSI clocks: %d\n", rc);
-		goto unlock;
-	}
-
-	rc = dsi_panel_set_crc_trim(panel, trim);
-
-	dsi_display_clk_ctrl(display->dsi_clk_handle,
-			     DSI_CORE_CLK | DSI_LINK_CLK, DSI_CLK_OFF);
-unlock:
-	dsi_panel_release_panel_lock(panel);
-
-	return rc ? rc : count;
-}
-
 /* doze_mode (0444): AOD panel mode, see dsi_panel_get_doze_mode() */
 static ssize_t doze_mode_show(struct device *dev, struct device_attribute *attr,
 			      char *buf)
@@ -6755,7 +6696,6 @@ static DEVICE_ATTR(fod_ui, 0444, fod_ui_show, NULL);
 static DEVICE_ATTR(fod_hbm, 0220, NULL, fod_hbm_store);
 static DEVICE_ATTR_RW(hbm);
 static DEVICE_ATTR_RW(dc_dimming);
-static DEVICE_ATTR_RW(crc_trim);
 static DEVICE_ATTR_RO(doze_mode);
 
 static struct attribute *dsi_display_fod_attrs[] = {
@@ -6763,7 +6703,6 @@ static struct attribute *dsi_display_fod_attrs[] = {
 	&dev_attr_fod_hbm.attr,
 	&dev_attr_hbm.attr,
 	&dev_attr_dc_dimming.attr,
-	&dev_attr_crc_trim.attr,
 	&dev_attr_doze_mode.attr,
 	NULL,
 };

@@ -404,8 +404,6 @@ struct dsi_panel {
 	u32 dc_bl;
 	/* panel level written while the CRC is on, 0 when it is off */
 	u32 dc_level;
-	/* temporary: R, G, B trim above 60 Hz, 255 = none */
-	u8 crc_trim[3];
 	struct drm_panel drm_panel;
 	struct mipi_dsi_host *host;
 	struct device *parent;
@@ -664,8 +662,6 @@ int dsi_panel_set_fod_hbm(struct dsi_panel *panel, bool status);
 int dsi_panel_set_hbm(struct dsi_panel *panel, bool status);
 
 int dsi_panel_set_dc(struct dsi_panel *panel, bool status);
-
-int dsi_panel_set_crc_trim(struct dsi_panel *panel, const u8 *trim);
 
 int dsi_panel_get_doze_mode(struct dsi_panel *panel);
 

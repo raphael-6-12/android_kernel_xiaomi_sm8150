@@ -729,6 +729,9 @@ sde_dsi_phy1: qcom,mdss_dsi_phy1@ae96400 {
 				qcom,mdss-dsi-v-top-border = <0x00>;
 				qcom,mdss-dsi-v-bottom-border = <0x00>;
 				qcom,mdss-dsi-panel-framerate = <90>;
+				/* tuned against 60 Hz: the panel is about 1.8x brighter and greener */
+				qcom,mdss-dsi-panel-bl-scale = <637>;
+				qcom,mdss-dsi-panel-crc-trim = <248 225 255>;
 				qcom,mdss-dsi-panel-clockrate = <1500000000>;
 				qcom,mdss-dsi-panel-jitter = <0x05 0x01>;
 				qcom,mdss-dsi-on-command = [ 05 01 00 00 0A 00 02 11 00 39 00 00 00 00 00 03 F0 5A 5A 39 00 00 00 00 00 02 35 00 39 00 00 00 00 00 03 B7 01 4B 39 01 00 00 00 00 03 F0 A5 A5 39 01 00 00 00 00 05 2B 00 00 09 23 39 00 00 00 00 00 03 F0 5A 5A 39 00 00 00 00 00 03 FC 5A 5A 39 00 00 00 00 00 02 B0 23 39 00 00 00 00 00 02 D1 0D 39 00 00 00 00 00 0C E9 11 55 A6 75 A3 A9 A1 4A 00 13 98 39 00 00 00 00 00 07 E1 00 00 02 02 42 02 39 00 00 00 00 00 07 E2 00 00 00 00 00 00 39 00 00 00 00 00 02 B0 0C 39 00 00 00 00 00 02 E1 19 39 00 00 00 00 00 03 F0 A5 A5 39 01 00 00 00 00 03 FC A5 A5 39 00 00 00 00 00 02 53 20 39 00 00 00 00 00 03 51 00 00 39 01 00 00 43 00 02 55 00 05 01 00 00 00 00 02 29 00];
@@ -930,6 +933,9 @@ sde_dsi_phy1: qcom,mdss_dsi_phy1@ae96400 {
 				qcom,mdss-dsi-v-top-border = <0x00>;
 				qcom,mdss-dsi-v-bottom-border = <0x00>;
 				qcom,mdss-dsi-panel-framerate = <90>;
+				/* tuned against 60 Hz: the panel is about 1.8x brighter and greener */
+				qcom,mdss-dsi-panel-bl-scale = <637>;
+				qcom,mdss-dsi-panel-crc-trim = <248 225 255>;
 				qcom,mdss-dsi-panel-clockrate = <1500000000>;
 				qcom,mdss-dsi-panel-jitter = <0x05 0x01>;
 				qcom,mdss-dsi-on-command = [ 05 01 00 00 0A 00 02 11 00 39 00 00 00 00 00 03 F0 5A 5A 39 00 00 00 00 00 02 35 00 39 00 00 00 00 00 03 B7 01 4B 39 01 00 00 00 00 03 F0 A5 A5 39 01 00 00 00 00 05 2B 00 00 09 23 39 00 00 00 00 00 03 F0 5A 5A 39 00 00 00 00 00 03 FC 5A 5A 39 00 00 00 00 00 02 B0 23 39 00 00 00 00 00 02 D1 0F 39 00 00 00 00 00 0C E9 11 55 A6 75 A3 A9 A1 4A 00 13 A6 39 00 00 00 00 00 07 E1 00 00 02 02 42 02 39 00 00 00 00 00 07 E2 00 00 00 00 00 00 39 00 00 00 00 00 02 B0 0C 39 00 00 00 00 00 02 E1 19 39 00 00 00 00 00 03 F0 A5 A5 39 01 00 00 00 00 03 FC A5 A5 39 00 00 00 00 00 02 53 20 39 00 00 00 00 00 03 51 00 00 39 01 00 00 43 00 02 55 00 05 01 00 00 00 00 02 29 00];
