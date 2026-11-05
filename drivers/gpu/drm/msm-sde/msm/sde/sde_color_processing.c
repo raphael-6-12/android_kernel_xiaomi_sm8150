@@ -29,6 +29,7 @@
 #include "hfi_crtc.h"
 #include "hfi_color_proc.h"
 #include "hfi_defs_display_color.h"
+#include "sde_connector.h"
 
 #define ALIGNED_OFFSET (U32_MAX & ~(LTM_GUARD_BYTES))
 #define ALIGNED_OFFSET_RGB_HIST (U32_MAX & ~(RGB_HIST_GUARD_BYTES))
@@ -334,11 +335,66 @@ static int _set_dspp_igc_feature(struct sde_hw_dspp *hw_dspp,
 	return ret;
 }
 
+/* The mode's output map, for panels whose gamma changes with the mode */
+static const u32 *_sde_cp_get_mode_gc_map(struct sde_crtc_state *cstate)
+{
+	struct msm_mode_info mode_info;
+	u32 i;
+
+	for (i = 0; i < cstate->num_connectors; i++) {
+		struct drm_connector *conn = cstate->connectors[i];
+
+		if (conn && conn->state &&
+		    !sde_connector_state_get_mode_info(conn->state, &mode_info))
+			return mode_info.gc_map;
+	}
+
+	return NULL;
+}
+
+static u32 _sde_cp_gc_map_entry(const u32 *map, u32 val)
+{
+	u32 i = min_t(u32, val, 1023) >> 2;
+
+	if (i == 255)
+		return map[255];
+
+	return map[i] + (map[i + 1] - map[i]) * (val & 3) / 4;
+}
+
+/*
+ * Each word of the GC table holds two 10-bit output values. The map changes
+ * those outputs, so it works on top of whichever table userspace has set.
+ * shortcut: no correction without a GC table, set one if a panel needs it.
+ */
+static void _sde_cp_apply_mode_gc(struct sde_crtc *sde_crtc,
+				  struct sde_hw_cp_cfg *hw_cfg)
+{
+	const u32 *map = sde_crtc->mode_gc_map;
+	struct drm_msm_pgc_lut *lut = &sde_crtc->mode_gc;
+	u32 *tbl[3] = { lut->c0, lut->c1, lut->c2 };
+	u32 c, i;
+
+	if (!map || !hw_cfg->payload || hw_cfg->payload == lut ||
+	    hw_cfg->len != sizeof(*lut))
+		return;
+
+	memcpy(lut, hw_cfg->payload, sizeof(*lut));
+	for (c = 0; c < ARRAY_SIZE(tbl); c++, map += 256)
+		for (i = 0; i < PGC_TBL_LEN; i++)
+			tbl[c][i] = _sde_cp_gc_map_entry(map, tbl[c][i] & 0xffff) |
+				    (_sde_cp_gc_map_entry(map, tbl[c][i] >> 16) << 16);
+
+	hw_cfg->payload = lut;
+}
+
 static int _set_dspp_gc_feature(struct sde_hw_dspp *hw_dspp,
 			       struct sde_hw_cp_cfg *hw_cfg,
 			       struct sde_crtc *hw_crtc)
 {
 	int ret = 0;
+
+	_sde_cp_apply_mode_gc(hw_crtc, hw_cfg);
 
 	if (!hw_dspp)
 		ret = -EINVAL;
@@ -2654,6 +2710,26 @@ static void _sde_clear_ltm_merge_mode(struct sde_crtc *sde_crtc)
 	spin_unlock_irqrestore(&sde_crtc->ltm_lock, irq_flags);
 }
 
+/* Re-commit the GC table when the mode's output map changes */
+static void _sde_cp_update_mode_gc(struct sde_crtc *sde_crtc,
+				   struct sde_crtc_state *cstate)
+{
+	const u32 *map = _sde_cp_get_mode_gc_map(cstate);
+	struct sde_cp_node *prop_node, *n;
+
+	if (map == sde_crtc->mode_gc_map)
+		return;
+
+	sde_crtc->mode_gc_map = map;
+	list_for_each_entry_safe(prop_node, n, &sde_crtc->cp_active_list,
+				 cp_active_list) {
+		if (prop_node->feature == SDE_CP_CRTC_DSPP_GC) {
+			_sde_cp_update_list(prop_node, sde_crtc, true);
+			list_del_init(&prop_node->cp_active_list);
+		}
+	}
+}
+
 void sde_cp_crtc_apply_properties(struct drm_crtc *crtc)
 {
 	struct sde_crtc *sde_crtc = NULL;
@@ -2710,6 +2786,7 @@ void sde_cp_crtc_apply_properties(struct drm_crtc *crtc)
 	_sde_cp_check_mdnie_art_done(crtc);
 	mutex_lock(&sde_crtc->crtc_cp_lock);
 	_sde_clear_ltm_merge_mode(sde_crtc);
+	_sde_cp_update_mode_gc(sde_crtc, cstate);
 
 	disable_pending_cp = sde_crtc->disable_pending_cp;
 	sde_crtc->disable_pending_cp = false;

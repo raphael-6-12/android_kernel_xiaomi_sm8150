@@ -905,6 +905,32 @@ static u32 dsi_panel_dc_gain(u32 bl_lvl)
 	return clamp_t(u32, gain, DSI_DC_GAIN_MIN, DSI_DC_GAIN_MAX);
 }
 
+/* The brightness in the current mode, per the mode's level curve */
+static u32 dsi_panel_mode_level(struct dsi_panel *panel, u32 bl_lvl)
+{
+	struct dsi_display_mode_priv_info *priv;
+	u32 in = 0, out = 0, level, i;
+
+	if (!panel->cur_mode || !panel->cur_mode->priv_info)
+		return bl_lvl;
+
+	priv = panel->cur_mode->priv_info;
+	if (!priv->bl_curve_len)
+		return bl_lvl;
+
+	for (i = 0; i < priv->bl_curve_len; i += 2) {
+		if (bl_lvl <= priv->bl_curve[i]) {
+			level = out + (bl_lvl - in) * (priv->bl_curve[i + 1] - out) /
+				(priv->bl_curve[i] - in);
+			return max(level, panel->bl_config.bl_min_level);
+		}
+		in = priv->bl_curve[i];
+		out = priv->bl_curve[i + 1];
+	}
+
+	return out;
+}
+
 static int dsi_panel_dc_set_gain(struct dsi_panel *panel, u32 gain)
 {
 	struct dsi_panel_cmd_set *set;
@@ -915,6 +941,7 @@ static int dsi_panel_dc_set_gain(struct dsi_panel *panel, u32 gain)
 
 	if (panel->dc_applied && panel->dc_gain == gain)
 		return 0;
+
 
 	if (!panel->cur_mode || !panel->cur_mode->priv_info)
 		return -EINVAL;
@@ -969,6 +996,7 @@ static int dsi_panel_dc_crc_off(struct dsi_panel *panel)
 	}
 
 	panel->dc_applied = false;
+	panel->dc_level = 0;
 	return 0;
 }
 
@@ -979,18 +1007,29 @@ static int dsi_panel_dc_crc_off(struct dsi_panel *panel)
 static int dsi_panel_update_dc_backlight(struct dsi_panel *panel, u32 bl_lvl)
 {
 	struct dsi_backlight_config *bl = &panel->bl_config;
-	bool at_threshold = panel->dc_applied;
+	bool crc_ok = bl_lvl && !panel->hbm_user && !panel->hbm_auto &&
+		      !panel->fod_hbm_active;
+	bool dc = crc_ok && panel->dc_user && bl_lvl <= bl->dc_threshold;
+	u32 level = dc ? bl->dc_threshold : bl_lvl;
 	int rc;
 
 	panel->dc_bl = bl_lvl;
+	if (bl_lvl)
+		level = dsi_panel_mode_level(panel, level);
 
-	if (panel->dc_user && bl_lvl && bl_lvl <= bl->dc_threshold &&
-	    !panel->hbm_user && !panel->hbm_auto && !panel->fod_hbm_active &&
-	    !dsi_panel_dc_set_gain(panel, dsi_panel_dc_gain(bl_lvl)))
-		return at_threshold ? 0 :
-		       dsi_panel_update_backlight(panel, bl->dc_threshold);
+	if (dc && !dsi_panel_dc_set_gain(panel, dsi_panel_dc_gain(bl_lvl))) {
+		if (panel->dc_level == level)
+			return 0;
 
-	rc = dsi_panel_update_backlight(panel, bl_lvl);
+		rc = dsi_panel_update_backlight(panel, level);
+		if (!rc)
+			panel->dc_level = level;
+		return rc;
+	}
+
+	/* HBM and HBM-FOD run at the panel's own levels */
+	rc = dsi_panel_update_backlight(panel, crc_ok ?
+			dsi_panel_mode_level(panel, bl_lvl) : bl_lvl);
 
 	return rc ? rc : dsi_panel_dc_crc_off(panel);
 }
@@ -1037,8 +1076,9 @@ int dsi_panel_set_fod_hbm(struct dsi_panel *panel, bool status)
 		panel->hbm_enabled = panel->hbm_user || panel->hbm_auto;
 		if (panel->hbm_enabled)
 			rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_HBM_ON, false);
-		else
-			rc = dsi_panel_refresh_dc(panel);
+		else if (panel->dc_bl && !panel->doze_enabled)
+			/* the mode may have changed under HBM-FOD */
+			rc = dsi_panel_update_dc_backlight(panel, panel->dc_bl);
 	}
 
 	return rc;
@@ -3903,6 +3943,32 @@ error:
 	return rc;
 }
 
+static void dsi_panel_parse_mode_correction(struct dsi_display_mode *mode,
+		struct dsi_parser_utils *utils)
+{
+	struct dsi_display_mode_priv_info *priv_info = mode->priv_info;
+	u32 i;
+	int len;
+
+	/* pairs of level and panel level, both rising */
+	len = utils->count_u32_elems(utils->data, "qcom,mdss-dsi-panel-bl-curve");
+	if (len > 0 && len <= DSI_BL_CURVE_MAX && !(len % 2) &&
+	    !utils->read_u32_array(utils->data, "qcom,mdss-dsi-panel-bl-curve",
+				   priv_info->bl_curve, len)) {
+		for (i = 0; i < len; i += 2)
+			if (priv_info->bl_curve[i] <= (i ? priv_info->bl_curve[i - 2] : 0) ||
+			    priv_info->bl_curve[i + 1] <= (i ? priv_info->bl_curve[i - 1] : 0))
+				break;
+		priv_info->bl_curve_len = i == len ? len : 0;
+	}
+
+	if (utils->count_u32_elems(utils->data, "qcom,mdss-dsi-panel-gc-map") ==
+	    MSM_GC_MAP_LEN)
+		priv_info->gc_map_en = !utils->read_u32_array(utils->data,
+				"qcom,mdss-dsi-panel-gc-map", priv_info->gc_map,
+				MSM_GC_MAP_LEN);
+}
+
 static int dsi_panel_parse_phy_timing(struct dsi_display_mode *mode,
 		struct dsi_parser_utils *utils)
 {
@@ -6040,6 +6106,8 @@ int dsi_panel_get_mode(struct dsi_panel *panel,
 			DSI_ERR(
 			"failed to parse panel jitter config, rc=%d\n", rc);
 
+		dsi_panel_parse_mode_correction(mode, utils);
+
 		rc = dsi_panel_parse_phy_timing(mode, utils);
 		if (rc) {
 			DSI_ERR(
@@ -7776,6 +7844,12 @@ int dsi_panel_switch(struct dsi_panel *panel)
 		DSI_ERR("[%s] failed to send DSI_CMD_SET_TIMING_SWITCH cmds, rc=%d\n",
 		       panel->name, rc);
 
+	/* each timing has its own CRC set and its own level curve */
+	panel->dc_gain = 0;
+	/* HBM-FOD holds its own level until it ends */
+	if (!panel->fod_hbm_active && panel->dc_bl && !panel->doze_enabled)
+		dsi_panel_update_dc_backlight(panel, panel->dc_bl);
+
 	mutex_unlock(&panel->panel_lock);
 	return rc;
 }
@@ -7939,6 +8013,7 @@ int dsi_panel_disable(struct dsi_panel *panel)
 		}
 	}
 	panel->dc_applied = false;
+	panel->dc_level = 0;
 	panel->panel_initialized = false;
 	panel->power_mode = SDE_MODE_DPMS_OFF;
 

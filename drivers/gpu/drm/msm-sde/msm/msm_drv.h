@@ -1091,6 +1091,9 @@ struct esync_params {
  * @te_pulse_width_ns: pulse width of the TE in microseconds
  * @overlap:           Overlap pixel within pingpong buffer
  */
+/* output maps for the three GC tables, 256 10-bit values each */
+#define MSM_GC_MAP_LEN (3 * 256)
+
 struct msm_mode_info {
 	uint32_t frame_rate;
 	uint32_t vtotal;
@@ -1121,6 +1124,7 @@ struct msm_mode_info {
 	u32 vpadding;
 	u32 te_pulse_width_us;
 	u32 overlap;
+	const u32 *gc_map;
 };
 
 /**
