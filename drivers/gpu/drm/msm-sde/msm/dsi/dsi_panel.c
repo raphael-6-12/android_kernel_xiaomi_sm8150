@@ -1078,8 +1078,9 @@ int dsi_panel_set_fod_hbm(struct dsi_panel *panel, bool status)
 		panel->hbm_enabled = panel->hbm_user || panel->hbm_auto;
 		if (panel->hbm_enabled)
 			rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_HBM_ON, false);
-		else
-			rc = dsi_panel_refresh_dc(panel);
+		else if (panel->dc_bl && !panel->doze_enabled)
+			/* the mode may have changed under HBM-FOD */
+			rc = dsi_panel_update_dc_backlight(panel, panel->dc_bl);
 	}
 
 	return rc;
@@ -7838,7 +7839,9 @@ int dsi_panel_switch(struct dsi_panel *panel)
 
 	/* each timing has its own CRC set, and the trim depends on the rate */
 	panel->dc_gain = 0;
-	dsi_panel_refresh_dc(panel);
+	/* HBM-FOD holds its own level until it ends */
+	if (!panel->fod_hbm_active)
+		dsi_panel_refresh_dc(panel);
 
 	mutex_unlock(&panel->panel_lock);
 	return rc;
