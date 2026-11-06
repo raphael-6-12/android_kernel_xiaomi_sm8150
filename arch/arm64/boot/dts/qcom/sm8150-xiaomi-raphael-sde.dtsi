@@ -730,7 +730,7 @@ sde_dsi_phy1: qcom,mdss_dsi_phy1@ae96400 {
 				qcom,mdss-dsi-v-bottom-border = <0x00>;
 				qcom,mdss-dsi-panel-framerate = <90>;
 				/* tuned against 60 Hz: the panel is about 1.8x brighter and greener */
-				qcom,mdss-dsi-panel-bl-scale = <675>;
+				qcom,mdss-dsi-panel-bl-curve = <100 68 600 405 1000 695 1500 1113 2047 1530>;
 				qcom,mdss-dsi-panel-crc-trim = <248 225 255>;
 				/* the panel has a flatter gamma here: x^1.10 restores the 60 Hz curve */
 				qcom,mdss-dsi-panel-vlut = <0 2 5 8 11 14 17 20 23 26 29 32 35 39 42 45
@@ -951,7 +951,7 @@ sde_dsi_phy1: qcom,mdss_dsi_phy1@ae96400 {
 				qcom,mdss-dsi-v-bottom-border = <0x00>;
 				qcom,mdss-dsi-panel-framerate = <90>;
 				/* tuned against 60 Hz: the panel is about 1.8x brighter and greener */
-				qcom,mdss-dsi-panel-bl-scale = <675>;
+				qcom,mdss-dsi-panel-bl-curve = <100 68 600 405 1000 695 1500 1113 2047 1530>;
 				qcom,mdss-dsi-panel-crc-trim = <248 225 255>;
 				/* the panel has a flatter gamma here: x^1.10 restores the 60 Hz curve */
 				qcom,mdss-dsi-panel-vlut = <0 2 5 8 11 14 17 20 23 26 29 32 35 39 42 45

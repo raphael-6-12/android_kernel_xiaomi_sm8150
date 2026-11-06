@@ -796,6 +796,8 @@ struct dsi_host_config {
  * @disable_rsc_solver: Dynamically disable RSC solver for the timing mode.
  * @mode_idx:	Mode index as defined by devicetree
  */
+#define DSI_BL_CURVE_MAX 16
+
 struct dsi_display_mode_priv_info {
 	struct dsi_panel_cmd_set cmd_sets[DSI_CMD_SET_TOTAL_SIZE];
 
@@ -804,7 +806,8 @@ struct dsi_display_mode_priv_info {
 
 	/* the panel is only tuned for one rate: correct the others */
 	u8 crc_trim[3];
-	u32 bl_scale;
+	u32 bl_curve[DSI_BL_CURVE_MAX];
+	u32 bl_curve_len;
 	bool vlut_en;
 	u32 vlut[PA_VLUT_SIZE];
 

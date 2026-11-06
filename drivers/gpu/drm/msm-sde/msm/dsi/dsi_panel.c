@@ -917,16 +917,30 @@ static bool dsi_panel_crc_trimmed(struct dsi_panel *panel)
 	       priv->crc_trim[2] != 255;
 }
 
-/* The brightness in the current mode, per the mode's level scale */
+/* The brightness in the current mode, per the mode's level curve */
 static u32 dsi_panel_mode_level(struct dsi_panel *panel, u32 bl_lvl)
 {
-	u32 level;
+	struct dsi_display_mode_priv_info *priv;
+	u32 in = 0, out = 0, level, i;
 
 	if (!panel->cur_mode || !panel->cur_mode->priv_info)
 		return bl_lvl;
 
-	level = bl_lvl * panel->cur_mode->priv_info->bl_scale / 1000;
-	return max(level, panel->bl_config.bl_min_level);
+	priv = panel->cur_mode->priv_info;
+	if (!priv->bl_curve_len)
+		return bl_lvl;
+
+	for (i = 0; i < priv->bl_curve_len; i += 2) {
+		if (bl_lvl <= priv->bl_curve[i]) {
+			level = out + (bl_lvl - in) * (priv->bl_curve[i + 1] - out) /
+				(priv->bl_curve[i] - in);
+			return max(level, panel->bl_config.bl_min_level);
+		}
+		in = priv->bl_curve[i];
+		out = priv->bl_curve[i + 1];
+	}
+
+	return out;
 }
 
 static int dsi_panel_dc_set_gain(struct dsi_panel *panel, u32 gain)
@@ -3950,6 +3964,7 @@ static void dsi_panel_parse_mode_correction(struct dsi_display_mode *mode,
 {
 	struct dsi_display_mode_priv_info *priv_info = mode->priv_info;
 	u32 trim[3], i;
+	int len;
 
 	if (utils->read_u32_array(utils->data, "qcom,mdss-dsi-panel-crc-trim",
 				  trim, 3))
@@ -3957,9 +3972,17 @@ static void dsi_panel_parse_mode_correction(struct dsi_display_mode *mode,
 	for (i = 0; i < 3; i++)
 		priv_info->crc_trim[i] = min_t(u32, trim[i], 255);
 
-	if (utils->read_u32(utils->data, "qcom,mdss-dsi-panel-bl-scale",
-			    &priv_info->bl_scale) || !priv_info->bl_scale)
-		priv_info->bl_scale = 1000;
+	/* pairs of level and panel level, both rising */
+	len = utils->count_u32_elems(utils->data, "qcom,mdss-dsi-panel-bl-curve");
+	if (len > 0 && len <= DSI_BL_CURVE_MAX && !(len % 2) &&
+	    !utils->read_u32_array(utils->data, "qcom,mdss-dsi-panel-bl-curve",
+				   priv_info->bl_curve, len)) {
+		for (i = 0; i < len; i += 2)
+			if (priv_info->bl_curve[i] <= (i ? priv_info->bl_curve[i - 2] : 0) ||
+			    priv_info->bl_curve[i + 1] <= (i ? priv_info->bl_curve[i - 1] : 0))
+				break;
+		priv_info->bl_curve_len = i == len ? len : 0;
+	}
 
 	if (utils->count_u32_elems(utils->data, "qcom,mdss-dsi-panel-vlut") ==
 	    PA_VLUT_SIZE)
