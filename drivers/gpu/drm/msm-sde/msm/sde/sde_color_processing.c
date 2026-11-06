@@ -29,6 +29,7 @@
 #include "hfi_crtc.h"
 #include "hfi_color_proc.h"
 #include "hfi_defs_display_color.h"
+#include <linux/moduleparam.h>
 
 #define ALIGNED_OFFSET (U32_MAX & ~(LTM_GUARD_BYTES))
 #define ALIGNED_OFFSET_RGB_HIST (U32_MAX & ~(RGB_HIST_GUARD_BYTES))
@@ -2654,6 +2655,62 @@ static void _sde_clear_ltm_merge_mode(struct sde_crtc *sde_crtc)
 	spin_unlock_irqrestore(&sde_crtc->ltm_lock, irq_flags);
 }
 
+/* temporary, for the 90 Hz gamma test: 256 10-bit VLUT values, empty is off */
+static u32 sde_vlut[PA_VLUT_SIZE];
+static int sde_vlut_n;
+module_param_array(sde_vlut, uint, &sde_vlut_n, 0644);
+static struct drm_msm_pa_vlut sde_vlut_cur;
+static bool sde_vlut_on;
+
+static bool _sde_cp_test_vlut(struct sde_crtc *sde_crtc)
+{
+	bool on = sde_vlut_n == PA_VLUT_SIZE;
+	struct sde_hw_cp_cfg hw_cfg;
+	struct sde_hw_dspp *hw_dspp;
+	struct sde_hw_mixer *hw_lm;
+	u32 num_mixers, i;
+
+	if (on == sde_vlut_on &&
+	    (!on || !memcmp(sde_vlut_cur.val, sde_vlut, sizeof(sde_vlut))))
+		return false;
+
+	memcpy(sde_vlut_cur.val, sde_vlut, sizeof(sde_vlut));
+	sde_vlut_on = on;
+
+	memset(&hw_cfg, 0, sizeof(hw_cfg));
+	num_mixers = _sde_cp_get_num_dspp_mixers(sde_crtc);
+	hw_cfg.payload = on ? &sde_vlut_cur : NULL;
+	hw_cfg.len = on ? sizeof(sde_vlut_cur) : 0;
+	hw_cfg.num_of_mixers = num_mixers;
+	hw_cfg.panel_width = sde_crtc->base.state->adjusted_mode.hdisplay;
+	hw_cfg.panel_height = sde_crtc->base.state->adjusted_mode.vdisplay;
+	hw_cfg.broadcast_disabled =
+		get_kms(&sde_crtc->base)->catalog->dma_cfg.broadcast_disabled;
+
+	for (i = 0; i < num_mixers && i < DSPP_MAX; i++) {
+		hw_cfg.dspp[i] = sde_crtc->mixers[i].hw_dspp;
+		if (hw_cfg.dspp[i] && !hw_cfg.dspp_start_idx)
+			hw_cfg.dspp_start_idx = hw_cfg.dspp[i]->idx;
+	}
+
+	for (i = 0; i < num_mixers; i++) {
+		hw_lm = sde_crtc->mixers[i].hw_lm;
+		hw_dspp = sde_crtc->mixers[i].hw_dspp;
+		if (!hw_lm || !hw_dspp)
+			continue;
+		hw_cfg.dspp_idx = hw_dspp->idx;
+		hw_cfg.ctl = sde_crtc->mixers[i].hw_ctl;
+		hw_cfg.mixer_info = hw_lm;
+		hw_cfg.displayh = num_mixers * hw_lm->cfg.out_width;
+		hw_cfg.displayv = hw_lm->cfg.out_height;
+		hw_cfg.dspp_pa_mode = &sde_crtc->dspp_pa_mode;
+		_set_dspp_vlut_feature(hw_dspp, &hw_cfg, sde_crtc);
+	}
+
+	_sde_cp_dspp_flush_helper(sde_crtc, SDE_CP_CRTC_DSPP_VLUT);
+	return true;
+}
+
 void sde_cp_crtc_apply_properties(struct drm_crtc *crtc)
 {
 	struct sde_crtc *sde_crtc = NULL;
@@ -2710,6 +2767,7 @@ void sde_cp_crtc_apply_properties(struct drm_crtc *crtc)
 	_sde_cp_check_mdnie_art_done(crtc);
 	mutex_lock(&sde_crtc->crtc_cp_lock);
 	_sde_clear_ltm_merge_mode(sde_crtc);
+	set_dspp_flush = _sde_cp_test_vlut(sde_crtc);
 
 	disable_pending_cp = sde_crtc->disable_pending_cp;
 	sde_crtc->disable_pending_cp = false;
@@ -3361,6 +3419,7 @@ void sde_cp_crtc_suspend(struct drm_crtc *crtc)
 		return;
 	}
 	sde_cp_crtc_mark_features_dirty(crtc);
+	sde_vlut_on = false;
 
 	spin_lock_irqsave(&sde_crtc->ltm_lock, irq_flags);
 	sde_crtc->ltm_hist_en = false;
