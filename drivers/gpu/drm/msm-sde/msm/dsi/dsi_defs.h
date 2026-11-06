@@ -9,6 +9,7 @@
 
 #include <linux/types.h>
 #include <drm/drm_mipi_dsi.h>
+#include <drm/msm_drm_pp.h>
 #include "msm_drv.h"
 
 #define DSI_H_TOTAL(t) (((t)->h_active) + ((t)->h_back_porch) + \
@@ -804,6 +805,8 @@ struct dsi_display_mode_priv_info {
 	/* the panel is only tuned for one rate: correct the others */
 	u8 crc_trim[3];
 	u32 bl_scale;
+	bool vlut_en;
+	u32 vlut[PA_VLUT_SIZE];
 
 	u32 panel_jitter_numer;
 	u32 panel_jitter_denom;

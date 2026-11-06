@@ -3960,6 +3960,12 @@ static void dsi_panel_parse_mode_correction(struct dsi_display_mode *mode,
 	if (utils->read_u32(utils->data, "qcom,mdss-dsi-panel-bl-scale",
 			    &priv_info->bl_scale) || !priv_info->bl_scale)
 		priv_info->bl_scale = 1000;
+
+	if (utils->count_u32_elems(utils->data, "qcom,mdss-dsi-panel-vlut") ==
+	    PA_VLUT_SIZE)
+		priv_info->vlut_en = !utils->read_u32_array(utils->data,
+				"qcom,mdss-dsi-panel-vlut", priv_info->vlut,
+				PA_VLUT_SIZE);
 }
 
 static int dsi_panel_parse_phy_timing(struct dsi_display_mode *mode,

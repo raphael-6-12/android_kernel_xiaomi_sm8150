@@ -1121,6 +1121,7 @@ struct msm_mode_info {
 	u32 vpadding;
 	u32 te_pulse_width_us;
 	u32 overlap;
+	const u32 *vlut;
 };
 
 /**
