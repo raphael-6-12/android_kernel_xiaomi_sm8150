@@ -10536,6 +10536,12 @@ int dsi_display_enable(struct dsi_display *display)
 
 		display->panel->panel_initialized = true;
 		DSI_DEBUG("cont splash enabled, display enable not required\n");
+
+		/* the panel still runs the bootloader's mode, the first timing */
+		display->splash_switch_pending =
+			display->panel->cur_mode->timing.refresh_rate !=
+			display->modes[0].timing.refresh_rate;
+
 		dsi_display_panel_id_notification(display);
 
 		return 0;
@@ -10636,6 +10642,14 @@ int dsi_display_post_enable(struct dsi_display *display)
 		rc = dsi_display_mgr_panel_post_enable(display);
 		if (rc)
 			DSI_ERR("[%s] panel post-enable failed, rc=%d\n",
+				display->name, rc);
+	}
+
+	if (display->splash_switch_pending) {
+		display->splash_switch_pending = false;
+		rc = dsi_panel_switch(display->panel);
+		if (rc)
+			DSI_ERR("[%s] failed to switch DSI panel mode, rc=%d\n",
 				display->name, rc);
 	}
 
