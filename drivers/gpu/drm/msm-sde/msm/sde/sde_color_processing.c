@@ -335,11 +335,66 @@ static int _set_dspp_igc_feature(struct sde_hw_dspp *hw_dspp,
 	return ret;
 }
 
+/* The mode's output map, for panels whose gamma changes with the mode */
+static const u32 *_sde_cp_get_mode_gc_map(struct sde_crtc_state *cstate)
+{
+	struct msm_mode_info mode_info;
+	u32 i;
+
+	for (i = 0; i < cstate->num_connectors; i++) {
+		struct drm_connector *conn = cstate->connectors[i];
+
+		if (conn && conn->state &&
+		    !sde_connector_state_get_mode_info(conn->state, &mode_info))
+			return mode_info.gc_map;
+	}
+
+	return NULL;
+}
+
+static u32 _sde_cp_gc_map_entry(const u32 *map, u32 val)
+{
+	u32 i = min_t(u32, val, 1023) >> 2;
+
+	if (i == 255)
+		return map[255];
+
+	return map[i] + (map[i + 1] - map[i]) * (val & 3) / 4;
+}
+
+/*
+ * Each word of the GC table holds two 10-bit output values. The map changes
+ * those outputs, so it works on top of whichever table userspace has set.
+ * shortcut: no correction without a GC table, set one if a panel needs it.
+ */
+static void _sde_cp_apply_mode_gc(struct sde_crtc *sde_crtc,
+				  struct sde_hw_cp_cfg *hw_cfg)
+{
+	const u32 *map = sde_crtc->mode_gc_map;
+	struct drm_msm_pgc_lut *lut = &sde_crtc->mode_gc;
+	u32 *tbl[3] = { lut->c0, lut->c1, lut->c2 };
+	u32 c, i;
+
+	if (!map || !hw_cfg->payload || hw_cfg->payload == lut ||
+	    hw_cfg->len != sizeof(*lut))
+		return;
+
+	memcpy(lut, hw_cfg->payload, sizeof(*lut));
+	for (c = 0; c < ARRAY_SIZE(tbl); c++, map += 256)
+		for (i = 0; i < PGC_TBL_LEN; i++)
+			tbl[c][i] = _sde_cp_gc_map_entry(map, tbl[c][i] & 0xffff) |
+				    (_sde_cp_gc_map_entry(map, tbl[c][i] >> 16) << 16);
+
+	hw_cfg->payload = lut;
+}
+
 static int _set_dspp_gc_feature(struct sde_hw_dspp *hw_dspp,
 			       struct sde_hw_cp_cfg *hw_cfg,
 			       struct sde_crtc *hw_crtc)
 {
 	int ret = 0;
+
+	_sde_cp_apply_mode_gc(hw_crtc, hw_cfg);
 
 	if (!hw_dspp)
 		ret = -EINVAL;
@@ -2655,72 +2710,24 @@ static void _sde_clear_ltm_merge_mode(struct sde_crtc *sde_crtc)
 	spin_unlock_irqrestore(&sde_crtc->ltm_lock, irq_flags);
 }
 
-/* The mode's own VLUT curve, for panels whose gamma changes with the mode */
-static const u32 *_sde_cp_get_mode_vlut(struct sde_crtc_state *cstate)
+/* Re-commit the GC table when the mode's output map changes */
+static void _sde_cp_update_mode_gc(struct sde_crtc *sde_crtc,
+				   struct sde_crtc_state *cstate)
 {
-	struct msm_mode_info mode_info;
-	u32 i;
+	const u32 *map = _sde_cp_get_mode_gc_map(cstate);
+	struct sde_cp_node *prop_node, *n;
 
-	for (i = 0; i < cstate->num_connectors; i++) {
-		struct drm_connector *conn = cstate->connectors[i];
+	if (map == sde_crtc->mode_gc_map)
+		return;
 
-		if (conn && conn->state &&
-		    !sde_connector_state_get_mode_info(conn->state, &mode_info))
-			return mode_info.vlut;
+	sde_crtc->mode_gc_map = map;
+	list_for_each_entry_safe(prop_node, n, &sde_crtc->cp_active_list,
+				 cp_active_list) {
+		if (prop_node->feature == SDE_CP_CRTC_DSPP_GC) {
+			_sde_cp_update_list(prop_node, sde_crtc, true);
+			list_del_init(&prop_node->cp_active_list);
+		}
 	}
-
-	return NULL;
-}
-
-static bool _sde_cp_set_mode_vlut(struct sde_crtc *sde_crtc,
-				  struct sde_crtc_state *cstate)
-{
-	const u32 *vlut = _sde_cp_get_mode_vlut(cstate);
-	struct sde_hw_cp_cfg hw_cfg;
-	struct sde_hw_dspp *hw_dspp;
-	struct sde_hw_mixer *hw_lm;
-	u32 num_mixers, i;
-
-	if (vlut == sde_crtc->mode_vlut_cur)
-		return false;
-
-	if (vlut)
-		memcpy(sde_crtc->mode_vlut.val, vlut,
-		       sizeof(sde_crtc->mode_vlut.val));
-	sde_crtc->mode_vlut_cur = vlut;
-
-	memset(&hw_cfg, 0, sizeof(hw_cfg));
-	num_mixers = _sde_cp_get_num_dspp_mixers(sde_crtc);
-	hw_cfg.payload = vlut ? &sde_crtc->mode_vlut : NULL;
-	hw_cfg.len = vlut ? sizeof(sde_crtc->mode_vlut) : 0;
-	hw_cfg.num_of_mixers = num_mixers;
-	hw_cfg.panel_width = sde_crtc->base.state->adjusted_mode.hdisplay;
-	hw_cfg.panel_height = sde_crtc->base.state->adjusted_mode.vdisplay;
-	hw_cfg.broadcast_disabled =
-		get_kms(&sde_crtc->base)->catalog->dma_cfg.broadcast_disabled;
-
-	for (i = 0; i < num_mixers && i < DSPP_MAX; i++) {
-		hw_cfg.dspp[i] = sde_crtc->mixers[i].hw_dspp;
-		if (hw_cfg.dspp[i] && !hw_cfg.dspp_start_idx)
-			hw_cfg.dspp_start_idx = hw_cfg.dspp[i]->idx;
-	}
-
-	for (i = 0; i < num_mixers; i++) {
-		hw_lm = sde_crtc->mixers[i].hw_lm;
-		hw_dspp = sde_crtc->mixers[i].hw_dspp;
-		if (!hw_lm || !hw_dspp)
-			continue;
-		hw_cfg.dspp_idx = hw_dspp->idx;
-		hw_cfg.ctl = sde_crtc->mixers[i].hw_ctl;
-		hw_cfg.mixer_info = hw_lm;
-		hw_cfg.displayh = num_mixers * hw_lm->cfg.out_width;
-		hw_cfg.displayv = hw_lm->cfg.out_height;
-		hw_cfg.dspp_pa_mode = &sde_crtc->dspp_pa_mode;
-		_set_dspp_vlut_feature(hw_dspp, &hw_cfg, sde_crtc);
-	}
-
-	_sde_cp_dspp_flush_helper(sde_crtc, SDE_CP_CRTC_DSPP_VLUT);
-	return true;
 }
 
 void sde_cp_crtc_apply_properties(struct drm_crtc *crtc)
@@ -2779,7 +2786,7 @@ void sde_cp_crtc_apply_properties(struct drm_crtc *crtc)
 	_sde_cp_check_mdnie_art_done(crtc);
 	mutex_lock(&sde_crtc->crtc_cp_lock);
 	_sde_clear_ltm_merge_mode(sde_crtc);
-	set_dspp_flush = _sde_cp_set_mode_vlut(sde_crtc, cstate);
+	_sde_cp_update_mode_gc(sde_crtc, cstate);
 
 	disable_pending_cp = sde_crtc->disable_pending_cp;
 	sde_crtc->disable_pending_cp = false;
@@ -3431,7 +3438,6 @@ void sde_cp_crtc_suspend(struct drm_crtc *crtc)
 		return;
 	}
 	sde_cp_crtc_mark_features_dirty(crtc);
-	sde_crtc->mode_vlut_cur = NULL;
 
 	spin_lock_irqsave(&sde_crtc->ltm_lock, irq_flags);
 	sde_crtc->ltm_hist_en = false;

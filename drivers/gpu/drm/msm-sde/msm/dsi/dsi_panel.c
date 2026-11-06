@@ -905,18 +905,6 @@ static u32 dsi_panel_dc_gain(u32 bl_lvl)
 	return clamp_t(u32, gain, DSI_DC_GAIN_MIN, DSI_DC_GAIN_MAX);
 }
 
-static bool dsi_panel_crc_trimmed(struct dsi_panel *panel)
-{
-	struct dsi_display_mode_priv_info *priv;
-
-	if (!panel->cur_mode || !panel->cur_mode->priv_info)
-		return false;
-
-	priv = panel->cur_mode->priv_info;
-	return priv->crc_trim[0] != 255 || priv->crc_trim[1] != 255 ||
-	       priv->crc_trim[2] != 255;
-}
-
 /* The brightness in the current mode, per the mode's level curve */
 static u32 dsi_panel_mode_level(struct dsi_panel *panel, u32 bl_lvl)
 {
@@ -965,8 +953,7 @@ static int dsi_panel_dc_set_gain(struct dsi_panel *panel, u32 gain)
 
 	lut = (u8 *)set->cmds[DSI_DC_CRC_LUT_CMD].msg.tx_buf + 1;
 	for (i = 0; i < DSI_DC_CRC_LUT_LEN; i++)
-		lut[i] = dsi_dc_crc_mask[i] ?
-			 gain * panel->cur_mode->priv_info->crc_trim[i % 3] / 255 : 0;
+		lut[i] = dsi_dc_crc_mask[i] ? gain : 0;
 
 	/* one transfer per level: this runs on every brightness step */
 	for (i = 0; i < ARRAY_SIZE(dsi_dc_crc_seq); i++) {
@@ -1030,9 +1017,7 @@ static int dsi_panel_update_dc_backlight(struct dsi_panel *panel, u32 bl_lvl)
 	if (bl_lvl)
 		level = dsi_panel_mode_level(panel, level);
 
-	if ((dc || (crc_ok && dsi_panel_crc_trimmed(panel))) &&
-	    !dsi_panel_dc_set_gain(panel, dc ? dsi_panel_dc_gain(bl_lvl) :
-				   DSI_DC_GAIN_MAX)) {
+	if (dc && !dsi_panel_dc_set_gain(panel, dsi_panel_dc_gain(bl_lvl))) {
 		if (panel->dc_level == level)
 			return 0;
 
@@ -1052,8 +1037,7 @@ static int dsi_panel_update_dc_backlight(struct dsi_panel *panel, u32 bl_lvl)
 /* Re-evaluate DC dimming after something other than the brightness changed */
 static int dsi_panel_refresh_dc(struct dsi_panel *panel)
 {
-	if ((!panel->dc_user && !panel->dc_applied &&
-	     !dsi_panel_crc_trimmed(panel)) || !panel->dc_bl ||
+	if ((!panel->dc_user && !panel->dc_applied) || !panel->dc_bl ||
 	    panel->doze_enabled)
 		return 0;
 
@@ -3963,14 +3947,8 @@ static void dsi_panel_parse_mode_correction(struct dsi_display_mode *mode,
 		struct dsi_parser_utils *utils)
 {
 	struct dsi_display_mode_priv_info *priv_info = mode->priv_info;
-	u32 trim[3], i;
+	u32 i;
 	int len;
-
-	if (utils->read_u32_array(utils->data, "qcom,mdss-dsi-panel-crc-trim",
-				  trim, 3))
-		trim[0] = trim[1] = trim[2] = 255;
-	for (i = 0; i < 3; i++)
-		priv_info->crc_trim[i] = min_t(u32, trim[i], 255);
 
 	/* pairs of level and panel level, both rising */
 	len = utils->count_u32_elems(utils->data, "qcom,mdss-dsi-panel-bl-curve");
@@ -3984,11 +3962,11 @@ static void dsi_panel_parse_mode_correction(struct dsi_display_mode *mode,
 		priv_info->bl_curve_len = i == len ? len : 0;
 	}
 
-	if (utils->count_u32_elems(utils->data, "qcom,mdss-dsi-panel-vlut") ==
-	    PA_VLUT_SIZE)
-		priv_info->vlut_en = !utils->read_u32_array(utils->data,
-				"qcom,mdss-dsi-panel-vlut", priv_info->vlut,
-				PA_VLUT_SIZE);
+	if (utils->count_u32_elems(utils->data, "qcom,mdss-dsi-panel-gc-map") ==
+	    MSM_GC_MAP_LEN)
+		priv_info->gc_map_en = !utils->read_u32_array(utils->data,
+				"qcom,mdss-dsi-panel-gc-map", priv_info->gc_map,
+				MSM_GC_MAP_LEN);
 }
 
 static int dsi_panel_parse_phy_timing(struct dsi_display_mode *mode,
@@ -7866,11 +7844,11 @@ int dsi_panel_switch(struct dsi_panel *panel)
 		DSI_ERR("[%s] failed to send DSI_CMD_SET_TIMING_SWITCH cmds, rc=%d\n",
 		       panel->name, rc);
 
-	/* each timing has its own CRC set, and the trim depends on the rate */
+	/* each timing has its own CRC set and its own level curve */
 	panel->dc_gain = 0;
 	/* HBM-FOD holds its own level until it ends */
-	if (!panel->fod_hbm_active)
-		dsi_panel_refresh_dc(panel);
+	if (!panel->fod_hbm_active && panel->dc_bl && !panel->doze_enabled)
+		dsi_panel_update_dc_backlight(panel, panel->dc_bl);
 
 	mutex_unlock(&panel->panel_lock);
 	return rc;

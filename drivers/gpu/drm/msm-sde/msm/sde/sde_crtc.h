@@ -554,8 +554,8 @@ struct sde_crtc_hal_funcs {
  * @crtc_event_cb: CRTC event callback when hw event is received
  * @do_clear_buf: Request LTM buffer clear when true
  * @dspp_pa_mode: top-level bitmask maintaining state of PA block
- * @mode_vlut_cur: curve from the mode that is in the VLUT, NULL if it is off
- * @mode_vlut: payload for that curve
+ * @mode_gc_map: output map of the current mode applied to the GC table, or NULL
+ * @mode_gc: the GC table with that map applied
  * @is_waiting_for_hw_fence: true if hw-fence backed input fence is not signaled prior to
  *                           commit prepare
  * @rgb_hist_en: Enable collection of RGB histogram data when true
@@ -699,8 +699,8 @@ struct sde_crtc {
 	bool do_clear_buf;
 
 	struct cp_pa_mode dspp_pa_mode;
-	const u32 *mode_vlut_cur;
-	struct drm_msm_pa_vlut mode_vlut;
+	const u32 *mode_gc_map;
+	struct drm_msm_pgc_lut mode_gc;
 	bool is_waiting_for_hw_fence;
 
 	bool rgb_hist_en;
