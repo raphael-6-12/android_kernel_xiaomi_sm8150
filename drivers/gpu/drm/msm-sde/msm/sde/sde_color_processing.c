@@ -396,10 +396,11 @@ static void _sde_cp_mode_kick_work(struct work_struct *work)
 		return;
 	sde_crtc->mode_kick_left--;
 
+	/* a failed frame only costs one: stopping here could strand the fade */
 	ret = sde_kms_crtc_null_commit(&sde_crtc->base);
 	if (ret)
-		sde_crtc->mode_kick_left = 0;
-	else if (sde_crtc->mode_kick_left)
+		SDE_DEBUG("mode kick failed %d\n", ret);
+	if (sde_crtc->mode_kick_left)
 		schedule_delayed_work(&sde_crtc->mode_kick_work,
 				      msecs_to_jiffies(sde_crtc->mode_kick_ms));
 }
@@ -2797,7 +2798,11 @@ static void _sde_cp_update_mode_gc(struct sde_crtc *sde_crtc,
 		/* this runs inside a commit: the frames go from a work item */
 		/* entering a map is the move up, leaving it the move down */
 		sde_crtc->mode_kick_left = map ? sde_kick_up_count : sde_kick_down_count;
-		sde_crtc->mode_kick_ms = map ? sde_kick_up_ms : sde_kick_down_ms;
+		sde_crtc->mode_kick_ms = map ? sde_kick_up_ms : max(sde_kick_down_ms, 1U);
+		/* the fade only moves on a commit: send frames until it has ended */
+		if (sde_crtc->mode_gc_from && sde_gc_fade_ms)
+			sde_crtc->mode_kick_left = max(sde_crtc->mode_kick_left,
+				sde_gc_fade_ms / sde_crtc->mode_kick_ms + 2);
 		if (sde_crtc->mode_kick_left)
 			schedule_delayed_work(&sde_crtc->mode_kick_work,
 					      msecs_to_jiffies(sde_crtc->mode_kick_ms));
