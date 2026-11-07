@@ -426,8 +426,8 @@ static u32 _sde_cp_gc_fade_entry(const u32 *from, const u32 *to, u32 pos, u32 va
 
 /*
  * Each word of the GC table holds two 10-bit output values. The map changes
- * those outputs, so it works on top of whichever table userspace has set.
- * shortcut: no correction without a GC table, set one if a panel needs it.
+ * those outputs, so it works on top of whichever table userspace has set,
+ * or on a straight table when it has set none.
  */
 static void _sde_cp_apply_mode_gc(struct sde_crtc *sde_crtc,
 				  struct sde_hw_cp_cfg *hw_cfg)
@@ -444,11 +444,18 @@ static void _sde_cp_apply_mode_gc(struct sde_crtc *sde_crtc,
 		pos = 1024;
 	}
 
-	if ((!to && !from) || !hw_cfg->payload || hw_cfg->payload == lut ||
-	    hw_cfg->len != sizeof(*lut))
+	if ((!to && !from) || hw_cfg->payload == lut)
 		return;
 
-	memcpy(lut, hw_cfg->payload, sizeof(*lut));
+	if (!hw_cfg->payload) {
+		memset(lut, 0, sizeof(*lut));
+		for (i = 0; i < PGC_TBL_LEN; i++)
+			lut->c0[i] = lut->c1[i] = lut->c2[i] = 2 * i | (2 * i + 1) << 16;
+	} else if (hw_cfg->len == sizeof(*lut)) {
+		memcpy(lut, hw_cfg->payload, sizeof(*lut));
+	} else {
+		return;
+	}
 	for (c = 0; c < ARRAY_SIZE(tbl); c++) {
 		const u32 *a = from ? from + c * 256 : NULL;
 		const u32 *b = to ? to + c * 256 : NULL;
@@ -459,6 +466,7 @@ static void _sde_cp_apply_mode_gc(struct sde_crtc *sde_crtc,
 	}
 
 	hw_cfg->payload = lut;
+	hw_cfg->len = sizeof(*lut);
 }
 
 static int _set_dspp_gc_feature(struct sde_hw_dspp *hw_dspp,
@@ -2206,6 +2214,9 @@ static void _sde_cp_crtc_commit_feature(struct sde_cp_node *prop_node,
 
 	memset(&hw_cfg, 0, sizeof(hw_cfg));
 	_sde_cp_get_cached_payload(prop_node, &hw_cfg, &feature_enabled);
+	/* a mode's GC map keeps GC on without a table: see _sde_cp_apply_mode_gc */
+	if (prop_node->feature == SDE_CP_CRTC_DSPP_GC && sde_crtc->mode_gc_map)
+		feature_enabled = true;
 	num_mixers = _sde_cp_get_num_dspp_mixers(sde_crtc);
 	hw_cfg.num_of_mixers = num_mixers;
 	hw_cfg.last_feature = 0;
@@ -2789,7 +2800,7 @@ static void _sde_cp_update_mode_gc(struct sde_crtc *sde_crtc,
 				   struct sde_crtc_state *cstate)
 {
 	const u32 *map = _sde_cp_get_mode_gc_map(cstate);
-	struct sde_cp_node *prop_node, *n;
+	struct sde_cp_node *prop_node;
 
 	if (map != sde_crtc->mode_gc_map) {
 		sde_crtc->mode_gc_from = map ? NULL : sde_crtc->mode_gc_map;
@@ -2813,11 +2824,12 @@ static void _sde_cp_update_mode_gc(struct sde_crtc *sde_crtc,
 		sde_crtc->mode_gc_from = NULL;
 	}
 
-	list_for_each_entry_safe(prop_node, n, &sde_crtc->cp_active_list,
-				 cp_active_list) {
-		if (prop_node->feature == SDE_CP_CRTC_DSPP_GC) {
-			_sde_cp_update_list(prop_node, sde_crtc, true);
+	/* GC may be off: the map turns it on with a straight table */
+	list_for_each_entry(prop_node, &sde_crtc->cp_feature_list, cp_feature_list) {
+		if (prop_node->feature == SDE_CP_CRTC_DSPP_GC &&
+		    list_empty(&prop_node->cp_dirty_list)) {
 			list_del_init(&prop_node->cp_active_list);
+			_sde_cp_update_list(prop_node, sde_crtc, true);
 		}
 	}
 }
