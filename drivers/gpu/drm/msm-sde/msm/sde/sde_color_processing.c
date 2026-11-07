@@ -30,6 +30,7 @@
 #include "hfi_color_proc.h"
 #include "hfi_defs_display_color.h"
 #include "sde_connector.h"
+#include <linux/moduleparam.h>
 
 #define ALIGNED_OFFSET (U32_MAX & ~(LTM_GUARD_BYTES))
 #define ALIGNED_OFFSET_RGB_HIST (U32_MAX & ~(RGB_HIST_GUARD_BYTES))
@@ -363,6 +364,67 @@ static u32 _sde_cp_gc_map_entry(const u32 *map, u32 val)
 }
 
 /*
+ * The panel takes about this long to settle after a rate change. Leaving a
+ * mode with a map fades it out over that time, or the picture jumps. Entering
+ * one is instant: measured, a fade only moves the step around there.
+ */
+/* tunable: fade time out of a map, 0 switches at once */
+static unsigned int sde_gc_fade_ms = 250;
+module_param(sde_gc_fade_ms, uint, 0644);
+
+/*
+ * After a mode switch, send this many frames this far apart: a still screen
+ * sends none, and the panel only settles on a new frame. Going up wants a few
+ * slow ones, going down fast ones so the fade above moves smoothly.
+ */
+static unsigned int sde_kick_up_count = 12;
+module_param(sde_kick_up_count, uint, 0644);
+static unsigned int sde_kick_up_ms = 50;
+module_param(sde_kick_up_ms, uint, 0644);
+static unsigned int sde_kick_down_count = 45;
+module_param(sde_kick_down_count, uint, 0644);
+static unsigned int sde_kick_down_ms = 11;
+module_param(sde_kick_down_ms, uint, 0644);
+
+static void _sde_cp_mode_kick_work(struct work_struct *work)
+{
+	struct sde_crtc *sde_crtc = container_of(to_delayed_work(work),
+						 struct sde_crtc, mode_kick_work);
+	int ret;
+
+	if (!sde_crtc->mode_kick_left)
+		return;
+	sde_crtc->mode_kick_left--;
+
+	/* a failed frame only costs one: stopping here could strand the fade */
+	ret = sde_kms_crtc_null_commit(&sde_crtc->base);
+	if (ret)
+		SDE_DEBUG("mode kick failed %d\n", ret);
+	if (sde_crtc->mode_kick_left)
+		schedule_delayed_work(&sde_crtc->mode_kick_work,
+				      msecs_to_jiffies(sde_crtc->mode_kick_ms));
+}
+
+/* progress of the fade out of a map, 0 to 1024 */
+static u32 _sde_cp_gc_fade_pos(struct sde_crtc *sde_crtc)
+{
+	s64 ms = ktime_ms_delta(ktime_get(), sde_crtc->mode_gc_start);
+
+	if (!sde_gc_fade_ms || ms >= sde_gc_fade_ms)
+		return 1024;
+
+	return ms * 1024 / sde_gc_fade_ms;
+}
+
+static u32 _sde_cp_gc_fade_entry(const u32 *from, const u32 *to, u32 pos, u32 val)
+{
+	s32 a = from ? _sde_cp_gc_map_entry(from, val) : val;
+	s32 b = to ? _sde_cp_gc_map_entry(to, val) : val;
+
+	return a + (b - a) * (s32)pos / 1024;
+}
+
+/*
  * Each word of the GC table holds two 10-bit output values. The map changes
  * those outputs, so it works on top of whichever table userspace has set.
  * shortcut: no correction without a GC table, set one if a panel needs it.
@@ -370,20 +432,31 @@ static u32 _sde_cp_gc_map_entry(const u32 *map, u32 val)
 static void _sde_cp_apply_mode_gc(struct sde_crtc *sde_crtc,
 				  struct sde_hw_cp_cfg *hw_cfg)
 {
-	const u32 *map = sde_crtc->mode_gc_map;
+	const u32 *to = sde_crtc->mode_gc_map;
+	const u32 *from = sde_crtc->mode_gc_from;
 	struct drm_msm_pgc_lut *lut = &sde_crtc->mode_gc;
 	u32 *tbl[3] = { lut->c0, lut->c1, lut->c2 };
+	u32 pos = _sde_cp_gc_fade_pos(sde_crtc);
 	u32 c, i;
 
-	if (!map || !hw_cfg->payload || hw_cfg->payload == lut ||
+	if (!from || pos == 1024) {
+		from = to;
+		pos = 1024;
+	}
+
+	if ((!to && !from) || !hw_cfg->payload || hw_cfg->payload == lut ||
 	    hw_cfg->len != sizeof(*lut))
 		return;
 
 	memcpy(lut, hw_cfg->payload, sizeof(*lut));
-	for (c = 0; c < ARRAY_SIZE(tbl); c++, map += 256)
+	for (c = 0; c < ARRAY_SIZE(tbl); c++) {
+		const u32 *a = from ? from + c * 256 : NULL;
+		const u32 *b = to ? to + c * 256 : NULL;
+
 		for (i = 0; i < PGC_TBL_LEN; i++)
-			tbl[c][i] = _sde_cp_gc_map_entry(map, tbl[c][i] & 0xffff) |
-				    (_sde_cp_gc_map_entry(map, tbl[c][i] >> 16) << 16);
+			tbl[c][i] = _sde_cp_gc_fade_entry(a, b, pos, tbl[c][i] & 0xffff) |
+				    (_sde_cp_gc_fade_entry(a, b, pos, tbl[c][i] >> 16) << 16);
+	}
 
 	hw_cfg->payload = lut;
 }
@@ -1906,6 +1979,7 @@ void sde_cp_crtc_init(struct drm_crtc *crtc)
 
 	mutex_init(&sde_crtc->crtc_cp_lock);
 	INIT_LIST_HEAD(&sde_crtc->cp_active_list);
+	INIT_DELAYED_WORK(&sde_crtc->mode_kick_work, _sde_cp_mode_kick_work);
 	INIT_LIST_HEAD(&sde_crtc->cp_dirty_list);
 	INIT_LIST_HEAD(&sde_crtc->cp_feature_list);
 	INIT_LIST_HEAD(&sde_crtc->ad_dirty);
@@ -2717,10 +2791,28 @@ static void _sde_cp_update_mode_gc(struct sde_crtc *sde_crtc,
 	const u32 *map = _sde_cp_get_mode_gc_map(cstate);
 	struct sde_cp_node *prop_node, *n;
 
-	if (map == sde_crtc->mode_gc_map)
+	if (map != sde_crtc->mode_gc_map) {
+		sde_crtc->mode_gc_from = map ? NULL : sde_crtc->mode_gc_map;
+		sde_crtc->mode_gc_map = map;
+		sde_crtc->mode_gc_start = ktime_get();
+		/* this runs inside a commit: the frames go from a work item */
+		/* entering a map is the move up, leaving it the move down */
+		sde_crtc->mode_kick_left = map ? sde_kick_up_count : sde_kick_down_count;
+		sde_crtc->mode_kick_ms = map ? sde_kick_up_ms : max(sde_kick_down_ms, 1U);
+		/* the fade only moves on a commit: send frames until it has ended */
+		if (sde_crtc->mode_gc_from && sde_gc_fade_ms)
+			sde_crtc->mode_kick_left = max(sde_crtc->mode_kick_left,
+				sde_gc_fade_ms / sde_crtc->mode_kick_ms + 2);
+		if (sde_crtc->mode_kick_left)
+			schedule_delayed_work(&sde_crtc->mode_kick_work,
+					      msecs_to_jiffies(sde_crtc->mode_kick_ms));
+	} else if (!sde_crtc->mode_gc_from) {
 		return;
+	} else if (_sde_cp_gc_fade_pos(sde_crtc) == 1024) {
+		/* one last commit at the end of the fade */
+		sde_crtc->mode_gc_from = NULL;
+	}
 
-	sde_crtc->mode_gc_map = map;
 	list_for_each_entry_safe(prop_node, n, &sde_crtc->cp_active_list,
 				 cp_active_list) {
 		if (prop_node->feature == SDE_CP_CRTC_DSPP_GC) {
@@ -3344,6 +3436,7 @@ void sde_cp_crtc_destroy_properties(struct drm_crtc *crtc)
 	}
 
 	sde_crtc = to_sde_crtc(crtc);
+	cancel_delayed_work_sync(&sde_crtc->mode_kick_work);
 	if (!sde_crtc) {
 		DRM_ERROR("invalid sde_crtc %pK\n", sde_crtc);
 		return;
