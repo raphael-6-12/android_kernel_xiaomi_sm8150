@@ -10646,11 +10646,16 @@ int dsi_display_post_enable(struct dsi_display *display)
 	}
 
 	if (display->splash_switch_pending) {
+		int ret;
+
 		display->splash_switch_pending = false;
-		rc = dsi_panel_switch(display->panel);
-		if (rc)
+		ret = dsi_panel_switch(display->panel);
+		if (ret)
 			DSI_ERR("[%s] failed to switch DSI panel mode, rc=%d\n",
-				display->name, rc);
+				display->name, ret);
+		/* report the first failure, post-enable's included */
+		if (!rc)
+			rc = ret;
 	}
 
 	/* remove the clk vote for CMD mode panels */
