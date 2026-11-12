@@ -806,8 +806,9 @@ struct dsi_display_mode_priv_info {
 	/* the panel is only tuned for one rate: correct the others */
 	u32 bl_curve[DSI_BL_CURVE_MAX];
 	u32 bl_curve_len;
-	bool gc_map_en;
-	u32 gc_map[MSM_GC_MAP_LEN];
+	u32 gc_map_count;
+	u32 gc_map_levels[MSM_GC_MAP_LEVELS];
+	u32 gc_map[MSM_GC_MAP_LEVELS * MSM_GC_MAP_LEN];
 
 	u32 panel_jitter_numer;
 	u32 panel_jitter_denom;

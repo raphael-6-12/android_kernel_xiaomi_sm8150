@@ -336,21 +336,56 @@ static int _set_dspp_igc_feature(struct sde_hw_dspp *hw_dspp,
 	return ret;
 }
 
-/* The mode's output map, for panels whose gamma changes with the mode */
-static const u32 *_sde_cp_get_mode_gc_map(struct sde_crtc_state *cstate)
+/* steps between two brightness levels: a slider drag reloads GC at most this often */
+#define SDE_GC_BLEND_STEPS 16
+
+/*
+ * The mode's output maps, for panels whose gamma changes with the mode, and
+ * where the panel brightness falls between their levels, in blend steps.
+ */
+static const u32 *_sde_cp_get_mode_gc_map(struct sde_crtc_state *cstate, u32 *key)
 {
-	struct msm_mode_info mode_info;
-	u32 i;
+	struct msm_mode_info info;
+	struct backlight_device *bd;
+	u32 i, j, bl;
 
 	for (i = 0; i < cstate->num_connectors; i++) {
 		struct drm_connector *conn = cstate->connectors[i];
 
-		if (conn && conn->state &&
-		    !sde_connector_state_get_mode_info(conn->state, &mode_info))
-			return mode_info.gc_map;
+		if (!conn || !conn->state ||
+		    sde_connector_state_get_mode_info(conn->state, &info))
+			continue;
+
+		bd = to_sde_connector(conn)->bl_device;
+		bl = bd ? READ_ONCE(bd->props.brightness) : 0;
+		/* off keeps the blend it had */
+		if (!bl && info.gc_map_count > 1)
+			return info.gc_map;
+		*key = 0;
+		if (!info.gc_map || info.gc_map_count < 2 || bl <= info.gc_map_levels[0])
+			return info.gc_map;
+		for (j = 1; j < info.gc_map_count && bl >= info.gc_map_levels[j]; j++)
+			;
+		*key = (j - 1) * SDE_GC_BLEND_STEPS;
+		if (j < info.gc_map_count)
+			*key += (bl - info.gc_map_levels[j - 1]) * SDE_GC_BLEND_STEPS /
+				(info.gc_map_levels[j] - info.gc_map_levels[j - 1]);
+		return info.gc_map;
 	}
 
 	return NULL;
+}
+
+/* rising maps blend into a rising map: the panel parser checks they rise */
+static void _sde_cp_gc_blend(u32 *out, const u32 *maps, u32 key)
+{
+	const u32 *a = maps + key / SDE_GC_BLEND_STEPS * MSM_GC_MAP_LEN;
+	s32 w = key % SDE_GC_BLEND_STEPS;
+	u32 i;
+
+	for (i = 0; i < MSM_GC_MAP_LEN; i++)
+		out[i] = a[i] + (w ? ((s32)a[i + MSM_GC_MAP_LEN] - (s32)a[i]) * w /
+				 SDE_GC_BLEND_STEPS : 0);
 }
 
 static u32 _sde_cp_gc_map_entry(const u32 *map, u32 val)
@@ -2795,14 +2830,23 @@ static void _sde_clear_ltm_merge_mode(struct sde_crtc *sde_crtc)
 	spin_unlock_irqrestore(&sde_crtc->ltm_lock, irq_flags);
 }
 
-/* Re-commit the GC table when the mode's output map changes */
+/* Re-commit the GC table when the mode's output map or the brightness changes */
 static void _sde_cp_update_mode_gc(struct sde_crtc *sde_crtc,
 				   struct sde_crtc_state *cstate)
 {
-	const u32 *map = _sde_cp_get_mode_gc_map(cstate);
+	u32 key = sde_crtc->mode_gc_key;
+	const u32 *set = _sde_cp_get_mode_gc_map(cstate, &key);
+	const u32 *map = set ? sde_crtc->mode_gc_blend : NULL;
+	bool reblend = set && (set != sde_crtc->mode_gc_set || key != sde_crtc->mode_gc_key);
 	struct sde_cp_node *prop_node;
 
-	if (map != sde_crtc->mode_gc_map) {
+	/* a fade out of the map reads the last blend: it is only redone with a map */
+	if (reblend)
+		_sde_cp_gc_blend(sde_crtc->mode_gc_blend, set, key);
+	sde_crtc->mode_gc_key = key;
+
+	if (set != sde_crtc->mode_gc_set) {
+		sde_crtc->mode_gc_set = set;
 		sde_crtc->mode_gc_from = map ? NULL : sde_crtc->mode_gc_map;
 		sde_crtc->mode_gc_map = map;
 		sde_crtc->mode_gc_start = ktime_get();
@@ -2817,6 +2861,8 @@ static void _sde_cp_update_mode_gc(struct sde_crtc *sde_crtc,
 		if (sde_crtc->mode_kick_left)
 			schedule_delayed_work(&sde_crtc->mode_kick_work,
 					      msecs_to_jiffies(sde_crtc->mode_kick_ms));
+	} else if (reblend) {
+		/* the brightness moved to another blend step: commit the new table */
 	} else if (!sde_crtc->mode_gc_from) {
 		return;
 	} else if (_sde_cp_gc_fade_pos(sde_crtc) == 1024) {

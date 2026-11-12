@@ -764,8 +764,10 @@ int dsi_conn_get_mode_info(struct drm_connector *connector,
 	mode_info->qsync_min_fps = dsi_mode->timing.qsync_min_fps;
 	mode_info->avr_step_fps = dsi_mode->timing.avr_step_fps;
 	mode_info->wd_jitter = dsi_mode->priv_info->wd_jitter;
-	mode_info->gc_map = dsi_mode->priv_info->gc_map_en ?
+	mode_info->gc_map = dsi_mode->priv_info->gc_map_count ?
 			    dsi_mode->priv_info->gc_map : NULL;
+	mode_info->gc_map_levels = dsi_mode->priv_info->gc_map_levels;
+	mode_info->gc_map_count = dsi_mode->priv_info->gc_map_count;
 	mode_info->te_pulse_width_us = dsi_mode->timing.te_pulse_width_us;
 	mode_info->overlap = dsi_mode->timing.overlap * dsi_mode->priv_info->topology.num_lm;
 
