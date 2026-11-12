@@ -471,7 +471,7 @@ static void dsi_display_change_te_irq_status(struct dsi_display *display,
 	}
 }
 
-static void dsi_display_register_te_irq(struct dsi_display *display)
+static int dsi_display_register_te_irq(struct dsi_display *display)
 {
 	int rc = 0;
 	struct platform_device *pdev;
@@ -483,18 +483,18 @@ static void dsi_display_register_te_irq(struct dsi_display *display)
 	pdev = display->pdev;
 	if (!pdev) {
 		DSI_ERR("invalid platform device\n");
-		return;
+		return -EINVAL;
 	}
 
 	dev = &pdev->dev;
 	if (!dev) {
 		DSI_ERR("invalid device\n");
-		return;
+		return -EINVAL;
 	}
 
 	if (display->trusted_vm_env) {
 		DSI_INFO("GPIO's are not enabled in trusted VM\n");
-		return;
+		return -EINVAL;
 	}
 
 	if (!gpio_is_valid(display->disp_te_gpio)) {
@@ -502,15 +502,22 @@ static void dsi_display_register_te_irq(struct dsi_display *display)
 		goto error;
 	}
 
+	/*
+	 * Requesting the IRQ turns the pin from mdp_vsync into a plain GPIO, and
+	 * its TLMM register is needed to turn it back. Without that address (the
+	 * upstream pinctrl driver has no way to give it) the check cannot be done:
+	 * the address would be garbage, and writing it hangs the CPU.
+	 */
+	if (!msm_gpio_get_pin_address(display->disp_te_gpio, &te_res)) {
+		DSI_WARN("no TE GPIO address, skipping the TE check\n");
+		return -ENODEV;
+	}
+
 	init_completion(&display->esd_te_gate);
 	te_irq = gpio_to_irq(display->disp_te_gpio);
 
 	/* Avoid deferred spurious irqs with disable_irq() */
 	irq_set_status_flags(te_irq, IRQ_DISABLE_UNLAZY);
-
-	rc = msm_gpio_get_pin_address(display->disp_te_gpio, &te_res);
-	if (!rc)
-		DSI_ERR("Failed to get GPIO pin address\n");
 
 	/*
 	 * The FUNC_SEL value of the TLMM_GPIO_CFG register resets
@@ -525,7 +532,7 @@ static void dsi_display_register_te_irq(struct dsi_display *display)
 
 	if (!te_gpio_base ) {
 		DSI_ERR("Failed to mmap gpio cfg len\n");
-		return;
+		return -ENOMEM;
 	}
 
 	tlmm_gpio_cfg = DSI_GEN_R32(te_gpio_base, TLMM_GPIO_CFG_OFFSET);
@@ -547,13 +554,14 @@ static void dsi_display_register_te_irq(struct dsi_display *display)
 	disable_irq(te_irq);
 	display->is_te_irq_enabled = false;
 
-	return;
+	return 0;
 
 error:
 	/* disable the TE based ESD check */
 	DSI_WARN("Unable to register for TE IRQ\n");
 	if (display->panel->esd_config.status_mode == ESD_MODE_PANEL_TE)
 		display->panel->esd_config.esd_enabled = false;
+	return rc;
 }
 
 /* Allocate memory for cmd dma tx buffer */
@@ -1019,8 +1027,9 @@ static int dsi_display_status_check_te(struct dsi_display *display,
 	if (!rechecks)
 		return rc;
 
-	/* register te irq handler */
-	dsi_display_register_te_irq(display);
+	/* without the TE IRQ there is nothing to check: report the panel alive */
+	if (dsi_display_register_te_irq(display))
+		return 1;
 
 	dsi_display_change_te_irq_status(display, true);
 
