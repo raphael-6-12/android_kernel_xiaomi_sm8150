@@ -555,6 +555,9 @@ struct sde_crtc_hal_funcs {
  * @do_clear_buf: Request LTM buffer clear when true
  * @dspp_pa_mode: top-level bitmask maintaining state of PA block
  * @mode_gc_map: output map of the current mode applied to the GC table, or NULL
+ * @mode_gc_set: the mode's maps per panel brightness that mode_gc_map comes from
+ * @mode_gc_key: brightness step mode_gc_map was blended for
+ * @mode_gc_blend: mode_gc_map, blended for the current brightness
  * @mode_gc_from: map being faded from, NULL for none
  * @mode_kick_work: sends frames after a mode switch
  * @mode_kick_left: frames still to send
@@ -705,6 +708,9 @@ struct sde_crtc {
 
 	struct cp_pa_mode dspp_pa_mode;
 	const u32 *mode_gc_map;
+	const u32 *mode_gc_set;
+	u32 mode_gc_key;
+	u32 mode_gc_blend[MSM_GC_MAP_LEN];
 	const u32 *mode_gc_from;
 	struct delayed_work mode_kick_work;
 	u32 mode_kick_left;

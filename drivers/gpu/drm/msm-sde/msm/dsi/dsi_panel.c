@@ -3947,7 +3947,7 @@ static void dsi_panel_parse_mode_correction(struct dsi_display_mode *mode,
 		struct dsi_parser_utils *utils)
 {
 	struct dsi_display_mode_priv_info *priv_info = mode->priv_info;
-	u32 i;
+	u32 i, n;
 	int len;
 
 	/* pairs of level and panel level, both rising */
@@ -3962,11 +3962,29 @@ static void dsi_panel_parse_mode_correction(struct dsi_display_mode *mode,
 		priv_info->bl_curve_len = i == len ? len : 0;
 	}
 
-	if (utils->count_u32_elems(utils->data, "qcom,mdss-dsi-panel-gc-map") ==
-	    MSM_GC_MAP_LEN)
-		priv_info->gc_map_en = !utils->read_u32_array(utils->data,
-				"qcom,mdss-dsi-panel-gc-map", priv_info->gc_map,
-				MSM_GC_MAP_LEN);
+	/* one map, or one per panel brightness in gc-map-levels */
+	len = utils->count_u32_elems(utils->data, "qcom,mdss-dsi-panel-gc-map-levels");
+	n = len > 0 ? len : 1;
+	if (n > MSM_GC_MAP_LEVELS ||
+	    (len > 0 && utils->read_u32_array(utils->data, "qcom,mdss-dsi-panel-gc-map-levels",
+					      priv_info->gc_map_levels, n)) ||
+	    utils->count_u32_elems(utils->data, "qcom,mdss-dsi-panel-gc-map") != n * MSM_GC_MAP_LEN ||
+	    utils->read_u32_array(utils->data, "qcom,mdss-dsi-panel-gc-map",
+				  priv_info->gc_map, n * MSM_GC_MAP_LEN))
+		return;
+
+	/* blending and interpolation rely on rising curves and levels */
+	for (i = 0; i < n * MSM_GC_MAP_LEN; i++)
+		if (priv_info->gc_map[i] > 1023 ||
+		    (i % 256 && priv_info->gc_map[i] < priv_info->gc_map[i - 1]))
+			goto invalid;
+	for (i = 1; i < n; i++)
+		if (priv_info->gc_map_levels[i] <= priv_info->gc_map_levels[i - 1])
+			goto invalid;
+	priv_info->gc_map_count = n;
+	return;
+invalid:
+	DSI_ERR("invalid gc-map, not used\n");
 }
 
 static int dsi_panel_parse_phy_timing(struct dsi_display_mode *mode,
