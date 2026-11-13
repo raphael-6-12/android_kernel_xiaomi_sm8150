@@ -1124,8 +1124,9 @@ int dsi_panel_set_hbm(struct dsi_panel *panel, bool status)
 	rc = dsi_panel_apply_hbm(panel);
 	if (rc)
 		panel->hbm_user = old;
-	else
-		rc = dsi_panel_refresh_dc(panel);
+	/* HBM runs at the raw level: going in or out, rewrite it for the mode */
+	else if (panel->dc_bl && !panel->doze_enabled && !panel->fod_hbm_active)
+		rc = dsi_panel_update_dc_backlight(panel, panel->dc_bl);
 
 	return rc;
 }
@@ -1192,6 +1193,15 @@ int dsi_panel_set_backlight(struct dsi_panel *panel, u32 bl_lvl)
 		return dsi_panel_update_doze(panel);
 	}
 
+	/*
+	 * OS brightness above hbm_threshold means HBM at the top backlight
+	 * level, so the framework's high brightness mode (display config)
+	 * drives the panel without a userspace helper. Decided before the
+	 * level is written: leaving HBM must write the mode-corrected level.
+	 */
+	if (bl->type == DSI_BACKLIGHT_DCS && bl->hbm_threshold)
+		panel->hbm_auto = bl_lvl && bl->brightness > bl->hbm_threshold;
+
 	switch (bl->type) {
 	case DSI_BACKLIGHT_WLED:
 		rc = backlight_device_set_brightness(bl->raw_bd, bl_lvl);
@@ -1218,15 +1228,8 @@ int dsi_panel_set_backlight(struct dsi_panel *panel, u32 bl_lvl)
 		rc = -ENOTSUPP;
 	}
 
-	/*
-	 * OS brightness above hbm_threshold means HBM at the top backlight
-	 * level, so the framework's high brightness mode (display config)
-	 * drives the panel without a userspace helper.
-	 */
-	if (!rc && bl->type == DSI_BACKLIGHT_DCS && bl->hbm_threshold) {
-		panel->hbm_auto = bl_lvl && bl->brightness > bl->hbm_threshold;
+	if (!rc && bl->type == DSI_BACKLIGHT_DCS && bl->hbm_threshold)
 		dsi_panel_apply_hbm(panel);
-	}
 
 	return rc;
 }
