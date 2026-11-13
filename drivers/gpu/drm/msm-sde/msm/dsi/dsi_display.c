@@ -454,6 +454,107 @@ static irqreturn_t dsi_display_panel_te_irq_handler(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+static irqreturn_t dsi_display_esd_err_irq_handler(int irq, void *data)
+{
+	struct dsi_display *display = data;
+	struct dsi_panel *panel = display->panel;
+
+	/*
+	 * The panel holds the flag low until it is reset. A high pin is an edge
+	 * latched while the IRQ was off (panel power off pulls the pin down).
+	 */
+	if (gpio_get_value(panel->esd_config.err_irq_gpio))
+		return IRQ_HANDLED;
+
+	/*
+	 * Only with the panel fully on: reporting kicks off a frame and waits
+	 * for it, which a dozing (LP1/LP2) or departing panel never sends.
+	 */
+	if (!display->enabled || !panel->panel_initialized ||
+	    panel->power_mode == SDE_MODE_DPMS_LP1 ||
+	    panel->power_mode == SDE_MODE_DPMS_LP2 || !display->drm_conn)
+		return IRQ_HANDLED;
+
+	/* claim the recovery: the polled ESD check may report too */
+	if (atomic_xchg(&panel->esd_recovery_pending, 1))
+		return IRQ_HANDLED;
+
+	DSI_ERR("panel ESD error flag raised\n");
+	sde_connector_report_panel_dead(to_sde_connector(display->drm_conn), false);
+
+	return IRQ_HANDLED;
+}
+
+/* panel on/off: the error flag is only meaningful while the panel drives it */
+void dsi_display_esd_err_irq_ctrl(struct dsi_display *display, bool enable)
+{
+	struct drm_panel_esd_config *esd;
+	int rc;
+
+	if (!display || !display->panel)
+		return;
+	esd = &display->panel->esd_config;
+	if (!gpio_is_valid(esd->err_irq_gpio))
+		return;
+
+	if (enable && !esd->err_irq_requested) {
+		rc = gpio_request(esd->err_irq_gpio, "esd_err_irq_gpio");
+		if (rc)
+			goto fail;
+		rc = gpio_direction_input(esd->err_irq_gpio);
+		if (!rc)
+			rc = gpio_to_irq(esd->err_irq_gpio);
+		if (rc < 0)
+			goto fail_gpio;
+		esd->err_irq = rc;
+		rc = request_threaded_irq(esd->err_irq, NULL,
+				dsi_display_esd_err_irq_handler,
+				IRQF_TRIGGER_FALLING | IRQF_ONESHOT | IRQF_NO_AUTOEN,
+				"esd_err_irq", display);
+		if (rc)
+			goto fail_gpio;
+		/*
+		 * Mask at once on disable: powering the panel off pulls the line
+		 * down, and a lazily disabled IRQ would replay that edge at the
+		 * next enable as a fault.
+		 */
+		irq_set_status_flags(esd->err_irq, IRQ_DISABLE_UNLAZY);
+		esd->err_irq_requested = true;
+	}
+
+	if (enable && !esd->err_irq_enabled) {
+		/* drop the power-off edge the wakeup controller (PDC) still holds */
+		irq_set_irqchip_state(esd->err_irq, IRQCHIP_STATE_PENDING, false);
+		enable_irq(esd->err_irq);
+		esd->err_irq_enabled = true;
+	} else if (!enable && esd->err_irq_enabled) {
+		/* nosync: the handler may wait on the commit that is turning us off */
+		disable_irq_nosync(esd->err_irq);
+		esd->err_irq_enabled = false;
+	}
+	return;
+
+fail_gpio:
+	gpio_free(esd->err_irq_gpio);
+fail:
+	DSI_ERR("ESD error flag gpio %d unusable, rc=%d\n", esd->err_irq_gpio, rc);
+	esd->err_irq_gpio = -EINVAL;	/* don't retry on every panel on */
+}
+
+/* the error flag's IRQ and pin, if dsi_display_esd_err_irq_ctrl() took them */
+static void dsi_display_esd_err_irq_free(struct dsi_display *display)
+{
+	struct drm_panel_esd_config *esd = &display->panel->esd_config;
+
+	if (!esd->err_irq_requested)
+		return;
+	irq_clear_status_flags(esd->err_irq, IRQ_DISABLE_UNLAZY);
+	free_irq(esd->err_irq, display);
+	gpio_free(esd->err_irq_gpio);
+	esd->err_irq_requested = false;
+	esd->err_irq_enabled = false;
+}
+
 static void dsi_display_change_te_irq_status(struct dsi_display *display,
 					bool enable)
 {
@@ -505,9 +606,9 @@ static int dsi_display_register_te_irq(struct dsi_display *display)
 
 	/*
 	 * Requesting the IRQ turns the pin from mdp_vsync into a plain GPIO, and
-	 * its TLMM register is needed to turn it back. Without that address (the
-	 * upstream pinctrl driver has no way to give it) the check cannot be done:
-	 * the address would be garbage, and writing it hangs the CPU.
+	 * its TLMM register is needed to turn it back. The upstream pinctrl driver
+	 * does not give that address: compat/sde_tlmm.c knows it for SM8150 only.
+	 * Elsewhere the check cannot be done: writing a guessed address hangs the CPU.
 	 */
 	if (!msm_gpio_get_pin_address(display->disp_te_gpio, &te_res)) {
 		/* TE-based ESD can never run here: turn it off once */
@@ -533,23 +634,27 @@ static int dsi_display_register_te_irq(struct dsi_display *display)
 	 * IRQ registration to restore it after registration.
 	 */
 
-	te_gpio_base = devm_ioremap(&display->pdev->dev, te_res.start,
-		TLMM_GPIO_CFG_LEN);
+	/*
+	 * Registered for each check and released with free_irq(): no devm, or
+	 * every check would leave a mapping and an IRQ devres entry behind.
+	 */
+	te_gpio_base = ioremap(te_res.start, TLMM_GPIO_CFG_LEN);
 
 	if (!te_gpio_base ) {
 		DSI_ERR("Failed to mmap gpio cfg len\n");
+		irq_clear_status_flags(te_irq, IRQ_DISABLE_UNLAZY);
 		return -ENOMEM;
 	}
 
 	tlmm_gpio_cfg = DSI_GEN_R32(te_gpio_base, TLMM_GPIO_CFG_OFFSET);
 
-	rc = devm_request_irq(dev, te_irq,
-			dsi_display_panel_te_irq_handler,
-			IRQF_TRIGGER_FALLING | IRQF_ONESHOT,
-			"TE_GPIO", display);
+	rc = request_irq(te_irq, dsi_display_panel_te_irq_handler,
+			 IRQF_TRIGGER_FALLING | IRQF_ONESHOT,
+			 "TE_GPIO", display);
 
 	/* Restore TE gpio configuration after IRQ registration */
 	DSI_GEN_W32(te_gpio_base, TLMM_GPIO_CFG_OFFSET, tlmm_gpio_cfg);
+	iounmap(te_gpio_base);
 
 	if (rc) {
 		DSI_ERR("TE request_irq failed for ESD rc:%d\n", rc);
@@ -4994,8 +5099,10 @@ static int dsi_display_res_deinit(struct dsi_display *display)
 		dsi_ctrl_put(ctrl->ctrl);
 	}
 
-	if (display->panel)
+	if (display->panel) {
+		dsi_display_esd_err_irq_free(display);
 		dsi_panel_put(display->panel);
+	}
 
 	return rc;
 }
