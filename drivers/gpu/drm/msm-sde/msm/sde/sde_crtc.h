@@ -557,6 +557,7 @@ struct sde_crtc_hal_funcs {
  * @mode_gc_map: output map of the current mode applied to the GC table, or NULL
  * @mode_gc_set: the mode's maps per panel brightness that mode_gc_map comes from
  * @mode_gc_key: brightness step mode_gc_map was blended for
+ * @mode_gc_dc: DC dimming gain step mode_gc_map was blended for, 0 for none
  * @mode_gc_blend: mode_gc_map, blended for the current brightness
  * @mode_gc_levels: panel levels of mode_gc_set's maps
  * @mode_gc_count: number of those maps, 0 without a set
@@ -713,6 +714,7 @@ struct sde_crtc {
 	const u32 *mode_gc_map;
 	const u32 *mode_gc_set;
 	u32 mode_gc_key;
+	u32 mode_gc_dc;
 	const u32 *mode_gc_levels;
 	u32 mode_gc_count;
 	struct work_struct mode_gc_level_work;

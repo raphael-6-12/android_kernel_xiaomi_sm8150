@@ -343,6 +343,8 @@ static int _set_dspp_igc_feature(struct sde_hw_dspp *hw_dspp,
  * The mode's output maps, for panels whose gamma changes with the mode, and
  * where the panel brightness falls between their levels, in blend steps.
  */
+static u32 _sde_cp_gc_dc_step(u32 gain);
+
 static u32 _sde_cp_gc_key(const u32 *levels, u32 count, u32 bl)
 {
 	u32 j, key;
@@ -359,10 +361,10 @@ static u32 _sde_cp_gc_key(const u32 *levels, u32 count, u32 bl)
 }
 
 static const u32 *_sde_cp_get_mode_gc_map(struct sde_crtc_state *cstate, u32 *key,
-					  const u32 **levels, u32 *count)
+					  const u32 **levels, u32 *count, u32 *dc)
 {
 	struct msm_mode_info info;
-	u32 i, bl;
+	u32 i, bl, gain;
 
 	for (i = 0; i < cstate->num_connectors; i++) {
 		struct drm_connector *conn = cstate->connectors[i];
@@ -372,8 +374,11 @@ static const u32 *_sde_cp_get_mode_gc_map(struct sde_crtc_state *cstate, u32 *ke
 			continue;
 
 		/* the maps were measured against this level, before the level curve */
-		bl = sde_connector_get_gc_level(conn);
+		bl = sde_connector_get_gc_level(conn, &gain);
 		/* off keeps the blend it had, within this mode's maps */
+		/* off keeps the DC state it had too */
+		if (bl)
+			*dc = _sde_cp_gc_dc_step(gain);
 		if (!bl && info.gc_map_count > 1) {
 			*key = min(*key, (info.gc_map_count - 1) * SDE_GC_BLEND_STEPS);
 			*levels = info.gc_map_levels;
@@ -389,16 +394,39 @@ static const u32 *_sde_cp_get_mode_gc_map(struct sde_crtc_state *cstate, u32 *ke
 	return NULL;
 }
 
-/* rising maps blend into a rising map: the panel parser checks they rise */
-static void _sde_cp_gc_blend(u32 *out, const u32 *maps, u32 key)
+/* DC dimming gain in steps of 4 of 255, 0 when off: a reload per brightness step would be waste */
+static u32 _sde_cp_gc_dc_step(u32 gain)
+{
+	return gain ? max(gain & ~3U, 4U) : 0;
+}
+
+static u32 _sde_cp_gc_map_entry(const u32 *map, u32 val);
+
+/*
+ * Rising maps blend into a rising map: the panel parser checks they rise.
+ * DC dimming scales the pixel code by gain/255 in the panel, after GC: the
+ * panel shows code x as the map's level would show x * gain. So map at the
+ * scaled code and scale back: M(x * g) / g.
+ */
+static void _sde_cp_gc_blend(u32 *out, const u32 *maps, u32 key, u32 dc)
 {
 	const u32 *a = maps + key / SDE_GC_BLEND_STEPS * MSM_GC_MAP_LEN;
 	s32 w = key % SDE_GC_BLEND_STEPS;
-	u32 i;
+	u32 tmp[256], c, i;
 
 	for (i = 0; i < MSM_GC_MAP_LEN; i++)
 		out[i] = a[i] + (w ? ((s32)a[i + MSM_GC_MAP_LEN] - (s32)a[i]) * w /
 				 SDE_GC_BLEND_STEPS : 0);
+
+	if (!dc || dc >= 255)
+		return;
+
+	for (c = 0; c < 3; c++) {
+		memcpy(tmp, out + c * 256, sizeof(tmp));
+		for (i = 0; i < 256; i++)
+			out[c * 256 + i] = min_t(u32, 1023,
+				_sde_cp_gc_map_entry(tmp, 4 * i * dc / 255) * 255 / dc);
+	}
 }
 
 static u32 _sde_cp_gc_map_entry(const u32 *map, u32 val)
@@ -472,7 +500,7 @@ void sde_cp_gc_level_changed(struct drm_connector *conn)
 	struct drm_crtc *crtc = c_conn->encoder ? c_conn->encoder->crtc : NULL;
 	struct sde_crtc *sde_crtc;
 	const u32 *levels;
-	u32 count, bl;
+	u32 count, bl, gain;
 
 	if (!crtc)
 		return;
@@ -481,9 +509,10 @@ void sde_cp_gc_level_changed(struct drm_connector *conn)
 	/* shortcut: count and levels may come from two commits; only one mode has maps today */
 	count = READ_ONCE(sde_crtc->mode_gc_count);
 	levels = READ_ONCE(sde_crtc->mode_gc_levels);
-	bl = sde_connector_get_gc_level(conn);
-	if (count < 2 || !levels || !bl ||
-	    _sde_cp_gc_key(levels, count, bl) == READ_ONCE(sde_crtc->mode_gc_key))
+	bl = sde_connector_get_gc_level(conn, &gain);
+	if (!count || !levels || !bl ||
+	    (_sde_cp_gc_key(levels, count, bl) == READ_ONCE(sde_crtc->mode_gc_key) &&
+	     _sde_cp_gc_dc_step(gain) == READ_ONCE(sde_crtc->mode_gc_dc)))
 		return;
 
 	schedule_work(&sde_crtc->mode_gc_level_work);
@@ -2884,17 +2913,19 @@ static void _sde_clear_ltm_merge_mode(struct sde_crtc *sde_crtc)
 static void _sde_cp_update_mode_gc(struct sde_crtc *sde_crtc,
 				   struct sde_crtc_state *cstate)
 {
-	u32 key = sde_crtc->mode_gc_key, count = 0;
+	u32 key = sde_crtc->mode_gc_key, count = 0, dc = sde_crtc->mode_gc_dc;
 	const u32 *levels = NULL;
-	const u32 *set = _sde_cp_get_mode_gc_map(cstate, &key, &levels, &count);
+	const u32 *set = _sde_cp_get_mode_gc_map(cstate, &key, &levels, &count, &dc);
 	const u32 *map = set ? sde_crtc->mode_gc_blend : NULL;
-	bool reblend = set && (set != sde_crtc->mode_gc_set || key != sde_crtc->mode_gc_key);
+	bool reblend = set && (set != sde_crtc->mode_gc_set || key != sde_crtc->mode_gc_key ||
+			       dc != sde_crtc->mode_gc_dc);
 	struct sde_cp_node *prop_node;
 
 	/* a fade out of the map reads the last blend: it is only redone with a map */
 	if (reblend)
-		_sde_cp_gc_blend(sde_crtc->mode_gc_blend, set, key);
+		_sde_cp_gc_blend(sde_crtc->mode_gc_blend, set, key, dc);
 	WRITE_ONCE(sde_crtc->mode_gc_key, key);
+	WRITE_ONCE(sde_crtc->mode_gc_dc, dc);
 	/* for sde_cp_gc_level_changed(), which runs outside commits */
 	WRITE_ONCE(sde_crtc->mode_gc_count, set ? count : 0);
 	WRITE_ONCE(sde_crtc->mode_gc_levels, levels);
