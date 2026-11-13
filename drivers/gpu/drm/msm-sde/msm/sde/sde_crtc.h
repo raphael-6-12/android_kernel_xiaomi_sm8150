@@ -558,6 +558,9 @@ struct sde_crtc_hal_funcs {
  * @mode_gc_set: the mode's maps per panel brightness that mode_gc_map comes from
  * @mode_gc_key: brightness step mode_gc_map was blended for
  * @mode_gc_blend: mode_gc_map, blended for the current brightness
+ * @mode_gc_levels: panel levels of mode_gc_set's maps
+ * @mode_gc_count: number of those maps, 0 without a set
+ * @mode_gc_level_work: reloads GC after a level change outside a commit
  * @mode_gc_from: map being faded from, NULL for none
  * @mode_kick_work: sends frames after a mode switch
  * @mode_kick_left: frames still to send
@@ -710,6 +713,9 @@ struct sde_crtc {
 	const u32 *mode_gc_map;
 	const u32 *mode_gc_set;
 	u32 mode_gc_key;
+	const u32 *mode_gc_levels;
+	u32 mode_gc_count;
+	struct work_struct mode_gc_level_work;
 	u32 mode_gc_blend[MSM_GC_MAP_LEN];
 	const u32 *mode_gc_from;
 	struct delayed_work mode_kick_work;

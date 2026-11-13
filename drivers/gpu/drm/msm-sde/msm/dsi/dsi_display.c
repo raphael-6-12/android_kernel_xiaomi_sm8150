@@ -15,6 +15,7 @@
 #include "msm_drv.h"
 #include "hfi_msm_drv.h"
 #include "sde_connector.h"
+#include "sde_color_processing.h"
 #include "hfi_connector.h"
 #include "msm_mmu.h"
 #include "dsi_display.h"
@@ -6685,6 +6686,9 @@ static ssize_t dc_dimming_store(struct device *dev,
 			     DSI_CORE_CLK | DSI_LINK_CLK, DSI_CLK_OFF);
 unlock:
 	dsi_panel_release_panel_lock(panel);
+	/* DC dimming moves the panel to its threshold level: GC follows */
+	if (!rc && display->drm_conn)
+		sde_cp_gc_level_changed(display->drm_conn);
 
 	return rc ? rc : count;
 }

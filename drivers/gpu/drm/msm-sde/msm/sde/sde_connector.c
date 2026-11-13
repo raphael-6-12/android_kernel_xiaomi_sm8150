@@ -10,6 +10,7 @@
 #include <linux/vmalloc.h>
 #include "sde_kms.h"
 #include "sde_connector.h"
+#include "sde_color_processing.h"
 #include "sde_encoder.h"
 #include "sde_fence.h"
 #include "msm_cooling_device.h"
@@ -455,6 +456,7 @@ static int sde_backlight_device_update_status(struct backlight_device *bd)
 			mutex_unlock(&c_conn->bl_vrr.bl_lock);
 		}
 		c_conn->unset_bl_level = 0;
+		sde_cp_gc_level_changed(&c_conn->base);
 	}
 
 done:

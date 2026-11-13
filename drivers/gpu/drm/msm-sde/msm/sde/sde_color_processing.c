@@ -343,10 +343,26 @@ static int _set_dspp_igc_feature(struct sde_hw_dspp *hw_dspp,
  * The mode's output maps, for panels whose gamma changes with the mode, and
  * where the panel brightness falls between their levels, in blend steps.
  */
-static const u32 *_sde_cp_get_mode_gc_map(struct sde_crtc_state *cstate, u32 *key)
+static u32 _sde_cp_gc_key(const u32 *levels, u32 count, u32 bl)
+{
+	u32 j, key;
+
+	if (count < 2 || bl <= levels[0])
+		return 0;
+	for (j = 1; j < count && bl >= levels[j]; j++)
+		;
+	key = (j - 1) * SDE_GC_BLEND_STEPS;
+	if (j < count)
+		key += (bl - levels[j - 1]) * SDE_GC_BLEND_STEPS /
+		       (levels[j] - levels[j - 1]);
+	return key;
+}
+
+static const u32 *_sde_cp_get_mode_gc_map(struct sde_crtc_state *cstate, u32 *key,
+					  const u32 **levels, u32 *count)
 {
 	struct msm_mode_info info;
-	u32 i, j, bl;
+	u32 i, bl;
 
 	for (i = 0; i < cstate->num_connectors; i++) {
 		struct drm_connector *conn = cstate->connectors[i];
@@ -360,17 +376,13 @@ static const u32 *_sde_cp_get_mode_gc_map(struct sde_crtc_state *cstate, u32 *ke
 		/* off keeps the blend it had, within this mode's maps */
 		if (!bl && info.gc_map_count > 1) {
 			*key = min(*key, (info.gc_map_count - 1) * SDE_GC_BLEND_STEPS);
+			*levels = info.gc_map_levels;
+			*count = info.gc_map_count;
 			return info.gc_map;
 		}
-		*key = 0;
-		if (!info.gc_map || info.gc_map_count < 2 || bl <= info.gc_map_levels[0])
-			return info.gc_map;
-		for (j = 1; j < info.gc_map_count && bl >= info.gc_map_levels[j]; j++)
-			;
-		*key = (j - 1) * SDE_GC_BLEND_STEPS;
-		if (j < info.gc_map_count)
-			*key += (bl - info.gc_map_levels[j - 1]) * SDE_GC_BLEND_STEPS /
-				(info.gc_map_levels[j] - info.gc_map_levels[j - 1]);
+		*levels = info.gc_map_levels;
+		*count = info.gc_map ? info.gc_map_count : 0;
+		*key = info.gc_map ? _sde_cp_gc_key(info.gc_map_levels, info.gc_map_count, bl) : 0;
 		return info.gc_map;
 	}
 
@@ -439,6 +451,42 @@ static void _sde_cp_mode_kick_work(struct work_struct *work)
 	if (sde_crtc->mode_kick_left)
 		schedule_delayed_work(&sde_crtc->mode_kick_work,
 				      msecs_to_jiffies(sde_crtc->mode_kick_ms));
+}
+
+static void _sde_cp_gc_level_work(struct work_struct *work)
+{
+	struct sde_crtc *sde_crtc = container_of(work, struct sde_crtc, mode_gc_level_work);
+	int ret = sde_kms_crtc_null_commit(&sde_crtc->base);
+
+	if (ret)
+		SDE_DEBUG("gc level commit failed %d\n", ret);
+}
+
+/*
+ * The blend is redone on a commit, but a brightness or DC dimming change on a
+ * still screen sends none: send one when the level lands on another blend step.
+ */
+void sde_cp_gc_level_changed(struct drm_connector *conn)
+{
+	struct sde_connector *c_conn = to_sde_connector(conn);
+	struct drm_crtc *crtc = c_conn->encoder ? c_conn->encoder->crtc : NULL;
+	struct sde_crtc *sde_crtc;
+	const u32 *levels;
+	u32 count, bl;
+
+	if (!crtc)
+		return;
+
+	sde_crtc = to_sde_crtc(crtc);
+	/* shortcut: count and levels may come from two commits; only one mode has maps today */
+	count = READ_ONCE(sde_crtc->mode_gc_count);
+	levels = READ_ONCE(sde_crtc->mode_gc_levels);
+	bl = sde_connector_get_gc_level(conn);
+	if (count < 2 || !levels || !bl ||
+	    _sde_cp_gc_key(levels, count, bl) == READ_ONCE(sde_crtc->mode_gc_key))
+		return;
+
+	schedule_work(&sde_crtc->mode_gc_level_work);
 }
 
 /* progress of the fade out of a map, 0 to 1024 */
@@ -2024,6 +2072,7 @@ void sde_cp_crtc_init(struct drm_crtc *crtc)
 	mutex_init(&sde_crtc->crtc_cp_lock);
 	INIT_LIST_HEAD(&sde_crtc->cp_active_list);
 	INIT_DELAYED_WORK(&sde_crtc->mode_kick_work, _sde_cp_mode_kick_work);
+	INIT_WORK(&sde_crtc->mode_gc_level_work, _sde_cp_gc_level_work);
 	INIT_LIST_HEAD(&sde_crtc->cp_dirty_list);
 	INIT_LIST_HEAD(&sde_crtc->cp_feature_list);
 	INIT_LIST_HEAD(&sde_crtc->ad_dirty);
@@ -2835,8 +2884,9 @@ static void _sde_clear_ltm_merge_mode(struct sde_crtc *sde_crtc)
 static void _sde_cp_update_mode_gc(struct sde_crtc *sde_crtc,
 				   struct sde_crtc_state *cstate)
 {
-	u32 key = sde_crtc->mode_gc_key;
-	const u32 *set = _sde_cp_get_mode_gc_map(cstate, &key);
+	u32 key = sde_crtc->mode_gc_key, count = 0;
+	const u32 *levels = NULL;
+	const u32 *set = _sde_cp_get_mode_gc_map(cstate, &key, &levels, &count);
 	const u32 *map = set ? sde_crtc->mode_gc_blend : NULL;
 	bool reblend = set && (set != sde_crtc->mode_gc_set || key != sde_crtc->mode_gc_key);
 	struct sde_cp_node *prop_node;
@@ -2844,7 +2894,10 @@ static void _sde_cp_update_mode_gc(struct sde_crtc *sde_crtc,
 	/* a fade out of the map reads the last blend: it is only redone with a map */
 	if (reblend)
 		_sde_cp_gc_blend(sde_crtc->mode_gc_blend, set, key);
-	sde_crtc->mode_gc_key = key;
+	WRITE_ONCE(sde_crtc->mode_gc_key, key);
+	/* for sde_cp_gc_level_changed(), which runs outside commits */
+	WRITE_ONCE(sde_crtc->mode_gc_count, set ? count : 0);
+	WRITE_ONCE(sde_crtc->mode_gc_levels, levels);
 
 	if (set != sde_crtc->mode_gc_set) {
 		sde_crtc->mode_gc_set = set;
@@ -3495,11 +3548,13 @@ void sde_cp_crtc_destroy_properties(struct drm_crtc *crtc)
 	}
 
 	sde_crtc = to_sde_crtc(crtc);
-	cancel_delayed_work_sync(&sde_crtc->mode_kick_work);
 	if (!sde_crtc) {
 		DRM_ERROR("invalid sde_crtc %pK\n", sde_crtc);
 		return;
 	}
+
+	cancel_delayed_work_sync(&sde_crtc->mode_kick_work);
+	cancel_work_sync(&sde_crtc->mode_gc_level_work);
 
 	list_for_each_entry_safe(prop_node, n, &sde_crtc->cp_feature_list,
 				 cp_feature_list) {
