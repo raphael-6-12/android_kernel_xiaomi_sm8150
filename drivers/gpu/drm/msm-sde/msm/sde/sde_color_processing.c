@@ -2342,8 +2342,9 @@ static void _sde_cp_crtc_commit_feature(struct sde_cp_node *prop_node,
 
 	memset(&hw_cfg, 0, sizeof(hw_cfg));
 	_sde_cp_get_cached_payload(prop_node, &hw_cfg, &feature_enabled);
-	/* a mode's GC map keeps GC on without a table: see _sde_cp_apply_mode_gc */
-	if (prop_node->feature == SDE_CP_CRTC_DSPP_GC && sde_crtc->mode_gc_map)
+	/* a mode's GC map, or the fade out of one, keeps GC on without a table */
+	if (prop_node->feature == SDE_CP_CRTC_DSPP_GC &&
+	    (sde_crtc->mode_gc_map || sde_crtc->mode_gc_from))
 		feature_enabled = true;
 	num_mixers = _sde_cp_get_num_dspp_mixers(sde_crtc);
 	hw_cfg.num_of_mixers = num_mixers;
