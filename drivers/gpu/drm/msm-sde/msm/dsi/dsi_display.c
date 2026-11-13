@@ -509,7 +509,12 @@ static int dsi_display_register_te_irq(struct dsi_display *display)
 	 * the address would be garbage, and writing it hangs the CPU.
 	 */
 	if (!msm_gpio_get_pin_address(display->disp_te_gpio, &te_res)) {
-		DSI_WARN("no TE GPIO address, skipping the TE check\n");
+		/* TE-based ESD can never run here: turn it off once */
+		if (display->panel->esd_config.status_mode == ESD_MODE_PANEL_TE &&
+		    display->panel->esd_config.esd_enabled) {
+			DSI_WARN("no TE GPIO address, TE check disabled\n");
+			display->panel->esd_config.esd_enabled = false;
+		}
 		return -ENODEV;
 	}
 
