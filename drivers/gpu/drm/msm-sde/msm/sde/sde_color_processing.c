@@ -403,39 +403,43 @@ static u32 _sde_cp_gc_dc_step(u32 gain)
 static u32 _sde_cp_gc_map_entry(const u32 *map, u32 val);
 
 /*
- * DC dimming darkens the picture inside the panel, after GC, by gain/255.
- * Measured at level 300 (grey 32, 90/60 green): treating it as a scale of
- * the light needs no change (1.38), as a scale of the code M(x * g) / g
- * overshoots (0.64). The panel sits between: mix the two, 0 to 1024.
+ * DC dimming holds the panel at its threshold level and darkens the picture
+ * inside the panel, after GC. Fitted from RAW 60/90 Hz pairs with DC on
+ * (level 300 at three correction strengths and level 100) against the
+ * level 600 sweep: the panel shows code x like code x * s, s = (gain/255)^0.49.
+ * The map then has to give M(x * s) / s. Below about level 300 greys under
+ * 20 still come out green at 90 Hz: their dimmed codes sit under the 90 Hz
+ * floor, which no map reaches.
  */
-/* tunable: share of the code-scale correction under DC dimming, 0 to 1024 */
-static unsigned int sde_gc_dc_mix = 512;
-module_param(sde_gc_dc_mix, uint, 0644);
+/* s * 1024 per DC gain step of 4 */
+static const u16 sde_gc_dc_scale[64] = {
+	134, 134, 188, 229, 264, 294, 322, 347, 370, 392, 413, 433, 452, 470, 487, 504,
+	520, 536, 551, 566, 580, 594, 608, 621, 634, 647, 660, 672, 684, 696, 708, 719,
+	731, 742, 753, 763, 774, 784, 795, 805, 815, 825, 835, 844, 854, 863, 873, 882,
+	891, 900, 909, 918, 927, 935, 944, 953, 961, 969, 978, 986, 994, 1002, 1010, 1018
+};
 
 /* Rising maps blend into a rising map: the panel parser checks they rise. */
 static void _sde_cp_gc_blend(u32 *out, const u32 *maps, u32 key, u32 dc)
 {
 	const u32 *a = maps + key / SDE_GC_BLEND_STEPS * MSM_GC_MAP_LEN;
 	s32 w = key % SDE_GC_BLEND_STEPS;
-	u32 tmp[256], c, i, mix;
+	u32 tmp[256], c, i, sc;
 
 	for (i = 0; i < MSM_GC_MAP_LEN; i++)
 		out[i] = a[i] + (w ? ((s32)a[i + MSM_GC_MAP_LEN] - (s32)a[i]) * w /
 				 SDE_GC_BLEND_STEPS : 0);
 
-	mix = min(READ_ONCE(sde_gc_dc_mix), 1024U);
-	if (!dc || dc >= 255 || !mix)
+	if (!dc)
 		return;
 
-	/* both terms rise with i, so their mix does too */
+	sc = sde_gc_dc_scale[min(dc >> 2, 63U)];
+	/* M rises, so M(x * s) / s does */
 	for (c = 0; c < 3; c++) {
 		memcpy(tmp, out + c * 256, sizeof(tmp));
-		for (i = 0; i < 256; i++) {
-			u32 scaled = min_t(u32, 1023,
-				_sde_cp_gc_map_entry(tmp, 4 * i * dc / 255) * 255 / dc);
-
-			out[c * 256 + i] = (tmp[i] * (1024 - mix) + scaled * mix) / 1024;
-		}
+		for (i = 0; i < 256; i++)
+			out[c * 256 + i] = min_t(u32, 1023,
+				_sde_cp_gc_map_entry(tmp, 4 * i * sc / 1024) * 1024 / sc);
 	}
 }
 
