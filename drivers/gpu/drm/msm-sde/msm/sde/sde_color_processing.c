@@ -403,29 +403,39 @@ static u32 _sde_cp_gc_dc_step(u32 gain)
 static u32 _sde_cp_gc_map_entry(const u32 *map, u32 val);
 
 /*
- * Rising maps blend into a rising map: the panel parser checks they rise.
- * DC dimming scales the pixel code by gain/255 in the panel, after GC: the
- * panel shows code x as the map's level would show x * gain. So map at the
- * scaled code and scale back: M(x * g) / g.
+ * DC dimming darkens the picture inside the panel, after GC, by gain/255.
+ * Measured at level 300 (grey 32, 90/60 green): treating it as a scale of
+ * the light needs no change (1.38), as a scale of the code M(x * g) / g
+ * overshoots (0.64). The panel sits between: mix the two, 0 to 1024.
  */
+/* tunable: share of the code-scale correction under DC dimming, 0 to 1024 */
+static unsigned int sde_gc_dc_mix = 512;
+module_param(sde_gc_dc_mix, uint, 0644);
+
+/* Rising maps blend into a rising map: the panel parser checks they rise. */
 static void _sde_cp_gc_blend(u32 *out, const u32 *maps, u32 key, u32 dc)
 {
 	const u32 *a = maps + key / SDE_GC_BLEND_STEPS * MSM_GC_MAP_LEN;
 	s32 w = key % SDE_GC_BLEND_STEPS;
-	u32 tmp[256], c, i;
+	u32 tmp[256], c, i, mix;
 
 	for (i = 0; i < MSM_GC_MAP_LEN; i++)
 		out[i] = a[i] + (w ? ((s32)a[i + MSM_GC_MAP_LEN] - (s32)a[i]) * w /
 				 SDE_GC_BLEND_STEPS : 0);
 
-	if (!dc || dc >= 255)
+	mix = min(READ_ONCE(sde_gc_dc_mix), 1024U);
+	if (!dc || dc >= 255 || !mix)
 		return;
 
+	/* both terms rise with i, so their mix does too */
 	for (c = 0; c < 3; c++) {
 		memcpy(tmp, out + c * 256, sizeof(tmp));
-		for (i = 0; i < 256; i++)
-			out[c * 256 + i] = min_t(u32, 1023,
+		for (i = 0; i < 256; i++) {
+			u32 scaled = min_t(u32, 1023,
 				_sde_cp_gc_map_entry(tmp, 4 * i * dc / 255) * 255 / dc);
+
+			out[c * 256 + i] = (tmp[i] * (1024 - mix) + scaled * mix) / 1024;
+		}
 	}
 }
 
