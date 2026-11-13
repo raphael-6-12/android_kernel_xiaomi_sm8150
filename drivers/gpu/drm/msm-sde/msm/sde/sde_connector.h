@@ -1819,6 +1819,14 @@ int sde_connector_get_panel_vfp(struct drm_connector *connector,
  */
 int sde_connector_esd_status(struct drm_connector *connector);
 
+/**
+ * sde_connector_get_gc_level - level the panel's level curve is applied to
+ * @connector: Pointer to drm connector structure
+ * Return: the brightness after the thermal cap, the DC dimming threshold
+ *	while DC dimming holds the panel there, 0 when off or not a DSI panel
+ */
+u32 sde_connector_get_gc_level(struct drm_connector *connector);
+
 const char *sde_conn_get_topology_name(struct drm_connector *conn,
 		struct msm_display_topology topology);
 

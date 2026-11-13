@@ -4276,6 +4276,19 @@ const char *sde_conn_get_topology_name(struct drm_connector *conn,
 	return e_topology_name[topology_idx].name;
 }
 
+u32 sde_connector_get_gc_level(struct drm_connector *connector)
+{
+	struct dsi_display *display = _sde_connector_get_display(to_sde_connector(connector));
+	struct dsi_panel *panel = display ? display->panel : NULL;
+
+	if (!panel)
+		return 0;
+
+	/* DC dimming runs the panel at the threshold and scales the pixels */
+	return READ_ONCE(panel->dc_applied) ? panel->bl_config.dc_threshold :
+					      READ_ONCE(panel->dc_bl);
+}
+
 int sde_connector_esd_status(struct drm_connector *conn)
 {
 	struct sde_connector *sde_conn = NULL;

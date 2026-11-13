@@ -346,7 +346,6 @@ static int _set_dspp_igc_feature(struct sde_hw_dspp *hw_dspp,
 static const u32 *_sde_cp_get_mode_gc_map(struct sde_crtc_state *cstate, u32 *key)
 {
 	struct msm_mode_info info;
-	struct backlight_device *bd;
 	u32 i, j, bl;
 
 	for (i = 0; i < cstate->num_connectors; i++) {
@@ -356,11 +355,13 @@ static const u32 *_sde_cp_get_mode_gc_map(struct sde_crtc_state *cstate, u32 *ke
 		    sde_connector_state_get_mode_info(conn->state, &info))
 			continue;
 
-		bd = to_sde_connector(conn)->bl_device;
-		bl = bd ? READ_ONCE(bd->props.brightness) : 0;
-		/* off keeps the blend it had */
-		if (!bl && info.gc_map_count > 1)
+		/* the maps were measured against this level, before the level curve */
+		bl = sde_connector_get_gc_level(conn);
+		/* off keeps the blend it had, within this mode's maps */
+		if (!bl && info.gc_map_count > 1) {
+			*key = min(*key, (info.gc_map_count - 1) * SDE_GC_BLEND_STEPS);
 			return info.gc_map;
+		}
 		*key = 0;
 		if (!info.gc_map || info.gc_map_count < 2 || bl <= info.gc_map_levels[0])
 			return info.gc_map;
