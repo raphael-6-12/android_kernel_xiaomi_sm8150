@@ -3972,10 +3972,15 @@ static void dsi_panel_parse_mode_correction(struct dsi_display_mode *mode,
 	if (n > MSM_GC_MAP_LEVELS ||
 	    (len > 0 && utils->read_u32_array(utils->data, "qcom,mdss-dsi-panel-gc-map-levels",
 					      priv_info->gc_map_levels, n)) ||
-	    utils->count_u32_elems(utils->data, "qcom,mdss-dsi-panel-gc-map") != n * MSM_GC_MAP_LEN ||
-	    utils->read_u32_array(utils->data, "qcom,mdss-dsi-panel-gc-map",
-				  priv_info->gc_map, n * MSM_GC_MAP_LEN))
+	    utils->count_u32_elems(utils->data, "qcom,mdss-dsi-panel-gc-map") != n * MSM_GC_MAP_LEN)
 		return;
+
+	priv_info->gc_map = kvcalloc(n * MSM_GC_MAP_LEN, sizeof(u32), GFP_KERNEL);
+	if (!priv_info->gc_map)
+		return;
+	if (utils->read_u32_array(utils->data, "qcom,mdss-dsi-panel-gc-map",
+				  priv_info->gc_map, n * MSM_GC_MAP_LEN))
+		goto invalid;
 
 	/* blending and interpolation rely on rising curves and levels */
 	for (i = 0; i < n * MSM_GC_MAP_LEN; i++)
@@ -3989,6 +3994,8 @@ static void dsi_panel_parse_mode_correction(struct dsi_display_mode *mode,
 	return;
 invalid:
 	DSI_ERR("invalid gc-map, not used\n");
+	kvfree(priv_info->gc_map);
+	priv_info->gc_map = NULL;
 }
 
 static int dsi_panel_parse_phy_timing(struct dsi_display_mode *mode,
@@ -5818,6 +5825,7 @@ void dsi_panel_put_mode(struct dsi_display_mode *mode)
 		dsi_panel_dealloc_cmd_packets(&mode->priv_info->cmd_sets[i]);
 	}
 
+	kvfree(mode->priv_info->gc_map);
 	kfree(mode->priv_info);
 }
 

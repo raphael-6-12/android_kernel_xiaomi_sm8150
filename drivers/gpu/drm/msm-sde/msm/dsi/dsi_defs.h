@@ -808,7 +808,8 @@ struct dsi_display_mode_priv_info {
 	u32 bl_curve_len;
 	u32 gc_map_count;
 	u32 gc_map_levels[MSM_GC_MAP_LEVELS];
-	u32 gc_map[MSM_GC_MAP_LEVELS * MSM_GC_MAP_LEN];
+	/* gc_map_count * MSM_GC_MAP_LEN values, only for modes that have maps */
+	u32 *gc_map;
 
 	u32 panel_jitter_numer;
 	u32 panel_jitter_denom;
