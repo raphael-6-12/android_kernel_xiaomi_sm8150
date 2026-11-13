@@ -939,7 +939,7 @@ static int dsi_panel_dc_set_gain(struct dsi_panel *panel, u32 gain)
 	ssize_t len;
 	int i;
 
-	if (panel->dc_applied && panel->dc_gain == gain)
+	if (panel->dc_applied && panel->dc_gain == gain && !panel->dc_resend)
 		return 0;
 
 	if (!panel->cur_mode || !panel->cur_mode->priv_info)
@@ -977,6 +977,7 @@ static int dsi_panel_dc_set_gain(struct dsi_panel *panel, u32 gain)
 
 	panel->dc_applied = true;
 	panel->dc_gain = gain;
+	panel->dc_resend = false;
 	return 0;
 }
 
@@ -7866,7 +7867,7 @@ int dsi_panel_switch(struct dsi_panel *panel)
 		       panel->name, rc);
 
 	/* each timing has its own CRC set and its own level curve */
-	panel->dc_gain = 0;
+	panel->dc_resend = true;
 	/* HBM-FOD holds its own level until it ends */
 	if (!panel->fod_hbm_active && panel->dc_bl && !panel->doze_enabled)
 		dsi_panel_update_dc_backlight(panel, panel->dc_bl);

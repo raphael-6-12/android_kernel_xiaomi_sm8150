@@ -6564,6 +6564,9 @@ static ssize_t fod_hbm_store(struct device *dev, struct device_attribute *attr,
 			     DSI_CORE_CLK | DSI_LINK_CLK, DSI_CLK_OFF);
 unlock:
 	dsi_panel_release_panel_lock(panel);
+	/* HBM-FOD turns DC dimming off and on: GC follows */
+	if (!rc && display->drm_conn)
+		sde_cp_gc_level_changed(display->drm_conn);
 
 	return rc ? rc : count;
 }
@@ -6623,6 +6626,9 @@ static ssize_t hbm_store(struct device *dev, struct device_attribute *attr,
 			     DSI_CORE_CLK | DSI_LINK_CLK, DSI_CLK_OFF);
 unlock:
 	dsi_panel_release_panel_lock(panel);
+	/* HBM turns DC dimming off and on: GC follows */
+	if (!rc && display->drm_conn)
+		sde_cp_gc_level_changed(display->drm_conn);
 
 	return rc ? rc : count;
 }
