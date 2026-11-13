@@ -1094,7 +1094,7 @@ struct esync_params {
 /* output maps for the three GC tables, 256 10-bit values each */
 #define MSM_GC_MAP_LEN (3 * 256)
 /* a mode can have one map per panel brightness, blended in between */
-#define MSM_GC_MAP_LEVELS 5
+#define MSM_GC_MAP_LEVELS 6
 
 struct msm_mode_info {
 	uint32_t frame_rate;
