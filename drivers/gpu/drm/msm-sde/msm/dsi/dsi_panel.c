@@ -942,7 +942,6 @@ static int dsi_panel_dc_set_gain(struct dsi_panel *panel, u32 gain)
 	if (panel->dc_applied && panel->dc_gain == gain)
 		return 0;
 
-
 	if (!panel->cur_mode || !panel->cur_mode->priv_info)
 		return -EINVAL;
 
@@ -1028,8 +1027,7 @@ static int dsi_panel_update_dc_backlight(struct dsi_panel *panel, u32 bl_lvl)
 	}
 
 	/* HBM and HBM-FOD run at the panel's own levels */
-	rc = dsi_panel_update_backlight(panel, crc_ok ?
-			dsi_panel_mode_level(panel, bl_lvl) : bl_lvl);
+	rc = dsi_panel_update_backlight(panel, crc_ok ? level : bl_lvl);
 
 	return rc ? rc : dsi_panel_dc_crc_off(panel);
 }

@@ -2862,13 +2862,13 @@ static void _sde_cp_update_mode_gc(struct sde_crtc *sde_crtc,
 		if (sde_crtc->mode_kick_left)
 			schedule_delayed_work(&sde_crtc->mode_kick_work,
 					      msecs_to_jiffies(sde_crtc->mode_kick_ms));
-	} else if (reblend) {
-		/* the brightness moved to another blend step: commit the new table */
-	} else if (!sde_crtc->mode_gc_from) {
-		return;
-	} else if (_sde_cp_gc_fade_pos(sde_crtc) == 1024) {
+	} else if (!reblend) {
+		/* nothing changed: only a running fade needs this commit */
+		if (!sde_crtc->mode_gc_from)
+			return;
 		/* one last commit at the end of the fade */
-		sde_crtc->mode_gc_from = NULL;
+		if (_sde_cp_gc_fade_pos(sde_crtc) == 1024)
+			sde_crtc->mode_gc_from = NULL;
 	}
 
 	/* GC may be off: the map turns it on with a straight table */
