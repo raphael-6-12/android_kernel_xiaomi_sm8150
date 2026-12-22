@@ -8,6 +8,7 @@
 #include <linux/dma-mapping.h>
 #include <linux/math64.h>
 #include <linux/of_platform.h>
+#include <linux/soc/qcom/panel_event_notifier.h>
 #include <linux/spinlock.h>
 #include <linux/slab.h>
 #include <linux/io.h>
@@ -61,10 +62,12 @@ static DEFINE_SPINLOCK(tz_lock);
 /* A negative value represents elapsed time minus the suspend start time minus one. */
 static atomic64_t suspend_clock;
 
-/* Accumulated microseconds since the last gpu_load read, under devfreq->lock. */
 struct adreno_load {
+	/* Accumulated microseconds since the last gpu_load read, under devfreq->lock. */
 	u64 total;
 	u64 busy;
+	/* A boost can end before the current TZ window reaches FLOOR. */
+	bool window_boosted;
 };
 
 static void tz_set_gpu_suspended(bool suspended)
@@ -338,11 +341,10 @@ static inline int devfreq_get_freq_level(struct devfreq *devfreq,
  * capacity_headroom (kHz). freq_table runs from the fastest level down.
  */
 static unsigned long tz_add_headroom(struct devfreq *devfreq,
-		struct devfreq_msm_adreno_tz_data *priv, int level)
+		struct devfreq_msm_adreno_tz_data *priv, int level, u32 headroom)
 {
 	unsigned long *table = devfreq->profile->freq_table;
-	unsigned long target = table[level] +
-		READ_ONCE(priv->capacity_headroom) * 1000UL;
+	unsigned long target = table[level] + headroom * 1000UL;
 	int lev = level;
 
 	while (lev > 0 && table[lev] < target)
@@ -377,12 +379,14 @@ static int tz_get_target_freq(struct devfreq *devfreq, unsigned long *freq)
 {
 	int result = 0;
 	struct devfreq_msm_adreno_tz_data *priv = devfreq->data;
+	struct adreno_load *load = devfreq->governor_data;
 	struct devfreq_dev_status *stats = &devfreq->last_status;
 	int val, level = 0;
 	int context_count = 0;
 	u64 busy_time;
+	u32 headroom;
 
-	if (!priv || !devfreq->governor_data)
+	if (!priv || !load)
 		return 0;
 
 	/* keeps stats.private_data == NULL   */
@@ -393,6 +397,11 @@ static int tz_get_target_freq(struct devfreq *devfreq, unsigned long *freq)
 	}
 
 	*freq = stats->current_frequency;
+	headroom = READ_ONCE(priv->capacity_headroom);
+	if (!priv->bin.total_time)
+		load->window_boosted = false;
+	if (priv->boost_freq && stats->total_time)
+		load->window_boosted = true;
 	priv->bin.total_time += stats->total_time;
 
 	/* Update gpu busy time as per mod_percent */
@@ -419,7 +428,8 @@ static int tz_get_target_freq(struct devfreq *devfreq, unsigned long *freq)
 		(priv->bin.total_time < FLOOR)) {
 		/* Drop or resize a boost the HAL changed while the GPU was light */
 		if (priv->boost_freq)
-			*freq = tz_add_headroom(devfreq, priv, priv->base_level);
+			*freq = tz_add_headroom(devfreq, priv, priv->base_level,
+						headroom);
 		return 0;
 	}
 
@@ -441,7 +451,7 @@ static int tz_get_target_freq(struct devfreq *devfreq, unsigned long *freq)
 		if (priv->boost_freq)
 			level = max(level, priv->base_level);
 		level = min_t(int, level + 1, devfreq->profile->max_state - 1);
-		*freq = tz_add_headroom(devfreq, priv, level);
+		*freq = tz_add_headroom(devfreq, priv, level, headroom);
 		return 0;
 	}
 
@@ -461,8 +471,14 @@ static int tz_get_target_freq(struct devfreq *devfreq, unsigned long *freq)
 			priv->bin.busy_time > CEILING) {
 		val = -1 * level;
 	} else {
+		/* Do not bias normalized samples or stack with a new HAL boost. */
+		busy_time = priv->bin.busy_time;
+		if (!headroom && !load->window_boosted &&
+		    panel_event_primary_fps() == 90)
+			busy_time += busy_time >> 2;
+		busy_time = min_t(u64, busy_time, priv->bin.total_time);
 		val = __secure_tz_update_entry3(level, priv->bin.total_time,
-			priv->bin.busy_time, context_count, priv);
+			busy_time, context_count, priv);
 	}
 
 	priv->bin.total_time = 0;
@@ -478,7 +494,7 @@ static int tz_get_target_freq(struct devfreq *devfreq, unsigned long *freq)
 		level = min_t(int, level, devfreq->profile->max_state - 1);
 	}
 
-	*freq = tz_add_headroom(devfreq, priv, level);
+	*freq = tz_add_headroom(devfreq, priv, level, headroom);
 	return 0;
 }
 

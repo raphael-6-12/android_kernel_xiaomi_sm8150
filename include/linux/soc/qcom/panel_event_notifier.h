@@ -53,6 +53,8 @@ typedef void (*panel_event_notifier_handler)(enum panel_event_notifier_tag tag,
 					void *pvt_data);
 
 #if IS_ENABLED(CONFIG_QCOM_PANEL_EVENT_NOTIFIER)
+/* Committed primary refresh rate in Hz, or zero while blank or unknown. */
+u32 panel_event_primary_fps(void);
 void *panel_event_notifier_register(enum panel_event_notifier_tag tag,
 		enum panel_event_notifier_client client_handle,
 		struct drm_panel *panel,
@@ -62,6 +64,11 @@ void panel_event_notification_trigger(enum panel_event_notifier_tag tag,
 		 struct panel_event_notification *notification);
 
 #else
+static inline u32 panel_event_primary_fps(void)
+{
+	return 0;
+}
+
 static inline void *panel_event_notifier_register(enum panel_event_notifier_tag tag,
 		enum panel_event_notifier_client client_handle,
 		struct drm_panel *panel,

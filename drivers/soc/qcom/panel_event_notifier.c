@@ -27,6 +27,13 @@ struct panel_event_client {
 
 static LIST_HEAD(panel_event_clients);
 static DEFINE_MUTEX(panel_event_lock);
+static u32 primary_fps;
+
+u32 panel_event_primary_fps(void)
+{
+	return READ_ONCE(primary_fps);
+}
+EXPORT_SYMBOL_GPL(panel_event_primary_fps);
 
 void *panel_event_notifier_register(enum panel_event_notifier_tag tag,
 		enum panel_event_notifier_client client_handle,
@@ -82,6 +89,26 @@ void panel_event_notification_trigger(enum panel_event_notifier_tag tag,
 		return;
 
 	mutex_lock(&panel_event_lock);
+	if (tag == PANEL_EVENT_NOTIFICATION_PRIMARY &&
+	    !notification->notif_data.early_trigger) {
+		switch (notification->notif_type) {
+		case DRM_PANEL_EVENT_FPS_CHANGE:
+			/* A mode change in low power does not unblank the panel. */
+			if (!primary_fps)
+				break;
+			fallthrough;
+		case DRM_PANEL_EVENT_UNBLANK:
+			WRITE_ONCE(primary_fps, notification->notif_data.new_fps);
+			break;
+		case DRM_PANEL_EVENT_BLANK:
+		case DRM_PANEL_EVENT_BLANK_LP:
+			WRITE_ONCE(primary_fps, 0);
+			break;
+		default:
+			break;
+		}
+	}
+
 	list_for_each_entry(c, &panel_event_clients, node) {
 		if (c->tag != tag)
 			continue;
