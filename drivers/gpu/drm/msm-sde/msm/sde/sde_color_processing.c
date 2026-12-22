@@ -480,28 +480,59 @@ static void _sde_cp_mode_kick_work(struct work_struct *work)
 {
 	struct sde_crtc *sde_crtc = container_of(to_delayed_work(work),
 						 struct sde_crtc, mode_kick_work);
+	ktime_t start;
 	int ret;
 
-	if (!sde_crtc->mode_kick_left)
+	mutex_lock(&sde_crtc->crtc_cp_lock);
+	if (!sde_crtc->mode_kick_left) {
+		mutex_unlock(&sde_crtc->crtc_cp_lock);
 		return;
-	sde_crtc->mode_kick_left--;
+	}
+	start = sde_crtc->mode_gc_start;
+	mutex_unlock(&sde_crtc->crtc_cp_lock);
 
-	/* a failed frame only costs one: stopping here could strand the fade */
-	ret = sde_kms_crtc_null_commit(&sde_crtc->base);
-	if (ret)
+	/* the commit itself counts the frame and schedules the next one */
+	ret = sde_kms_crtc_null_commit(&sde_crtc->base, true);
+	if (!ret)
+		return;
+	if (ret != -EAGAIN)
 		SDE_DEBUG("mode kick failed %d\n", ret);
+	mutex_lock(&sde_crtc->crtc_cp_lock);
+	/* a failed frame only costs one: stopping here could strand the fade */
+	if (ret != -EAGAIN && start == sde_crtc->mode_gc_start &&
+	    sde_crtc->mode_kick_left)
+		sde_crtc->mode_kick_left--;
 	if (sde_crtc->mode_kick_left)
 		schedule_delayed_work(&sde_crtc->mode_kick_work,
 				      msecs_to_jiffies(sde_crtc->mode_kick_ms));
+	mutex_unlock(&sde_crtc->crtc_cp_lock);
 }
 
 static void _sde_cp_gc_level_work(struct work_struct *work)
 {
-	struct sde_crtc *sde_crtc = container_of(work, struct sde_crtc, mode_gc_level_work);
-	int ret = sde_kms_crtc_null_commit(&sde_crtc->base);
+	struct sde_crtc *sde_crtc = container_of(to_delayed_work(work),
+						 struct sde_crtc, mode_gc_level_work);
+	int ret = sde_kms_crtc_null_commit(&sde_crtc->base, false);
 
-	if (ret)
+	/* frames are being drawn: they bring the new blend, check again later */
+	if (ret == -EAGAIN)
+		schedule_delayed_work(&sde_crtc->mode_gc_level_work,
+				      msecs_to_jiffies(SDE_MODE_GC_IDLE_MS));
+	else if (ret)
 		SDE_DEBUG("gc level commit failed %d\n", ret);
+}
+
+bool sde_cp_crtc_gc_needs_update(struct drm_crtc *crtc)
+{
+	struct sde_crtc *sde_crtc = to_sde_crtc(crtc);
+	u32 key = sde_crtc->mode_gc_key, dc = sde_crtc->mode_gc_dc, count;
+	const u32 *levels, *set;
+
+	lockdep_assert_held(&sde_crtc->crtc_cp_lock);
+	set = _sde_cp_get_mode_gc_map(to_sde_crtc_state(crtc->state),
+				      &key, &levels, &count, &dc);
+	return set && (set != sde_crtc->mode_gc_set || key != sde_crtc->mode_gc_key ||
+		       dc != sde_crtc->mode_gc_dc);
 }
 
 /*
@@ -529,7 +560,7 @@ void sde_cp_gc_level_changed(struct drm_connector *conn)
 	     _sde_cp_gc_dc_step(gain) == READ_ONCE(sde_crtc->mode_gc_dc)))
 		return;
 
-	schedule_work(&sde_crtc->mode_gc_level_work);
+	schedule_delayed_work(&sde_crtc->mode_gc_level_work, 0);
 }
 
 /* progress of the fade out of a map, 0 to 1024 */
@@ -2115,7 +2146,7 @@ void sde_cp_crtc_init(struct drm_crtc *crtc)
 	mutex_init(&sde_crtc->crtc_cp_lock);
 	INIT_LIST_HEAD(&sde_crtc->cp_active_list);
 	INIT_DELAYED_WORK(&sde_crtc->mode_kick_work, _sde_cp_mode_kick_work);
-	INIT_WORK(&sde_crtc->mode_gc_level_work, _sde_cp_gc_level_work);
+	INIT_DELAYED_WORK(&sde_crtc->mode_gc_level_work, _sde_cp_gc_level_work);
 	INIT_LIST_HEAD(&sde_crtc->cp_dirty_list);
 	INIT_LIST_HEAD(&sde_crtc->cp_feature_list);
 	INIT_LIST_HEAD(&sde_crtc->ad_dirty);
@@ -2932,9 +2963,12 @@ static void _sde_cp_update_mode_gc(struct sde_crtc *sde_crtc,
 	const u32 *levels = NULL;
 	const u32 *set = _sde_cp_get_mode_gc_map(cstate, &key, &levels, &count, &dc);
 	const u32 *map = set ? sde_crtc->mode_gc_blend : NULL;
-	bool reblend = set && (set != sde_crtc->mode_gc_set || key != sde_crtc->mode_gc_key ||
+	bool mode_changed = set != sde_crtc->mode_gc_set;
+	bool reblend = set && (mode_changed || key != sde_crtc->mode_gc_key ||
 			       dc != sde_crtc->mode_gc_dc);
+	bool mode_kick = cstate->mode_kick;
 	struct sde_cp_node *prop_node;
+	u32 delay;
 
 	/* a fade out of the map reads the last blend: it is only redone with a map */
 	if (reblend)
@@ -2945,7 +2979,7 @@ static void _sde_cp_update_mode_gc(struct sde_crtc *sde_crtc,
 	WRITE_ONCE(sde_crtc->mode_gc_count, set ? count : 0);
 	WRITE_ONCE(sde_crtc->mode_gc_levels, levels);
 
-	if (set != sde_crtc->mode_gc_set) {
+	if (mode_changed) {
 		sde_crtc->mode_gc_set = set;
 		sde_crtc->mode_gc_from = map ? NULL : sde_crtc->mode_gc_map;
 		sde_crtc->mode_gc_map = map;
@@ -2958,10 +2992,25 @@ static void _sde_cp_update_mode_gc(struct sde_crtc *sde_crtc,
 		if (sde_crtc->mode_gc_from && sde_gc_fade_ms)
 			sde_crtc->mode_kick_left = max(sde_crtc->mode_kick_left,
 				sde_gc_fade_ms / sde_crtc->mode_kick_ms + 2);
-		if (sde_crtc->mode_kick_left)
-			schedule_delayed_work(&sde_crtc->mode_kick_work,
-					      msecs_to_jiffies(sde_crtc->mode_kick_ms));
-	} else if (!reblend) {
+	} else if (sde_crtc->mode_kick_left) {
+		/* Real frames count towards settling just like injected ones. */
+		sde_crtc->mode_kick_left--;
+	}
+	/* A fast producer may exhaust the frame budget before the fade ends. */
+	if (sde_crtc->mode_gc_from && _sde_cp_gc_fade_pos(sde_crtc) < 1024)
+		sde_crtc->mode_kick_left = max(sde_crtc->mode_kick_left, 1U);
+	if (!mode_kick)
+		sde_crtc->mode_kick_last_frame = jiffies;
+	if (sde_crtc->mode_kick_left) {
+		delay = mode_kick ? sde_crtc->mode_kick_ms :
+			max_t(u32, sde_crtc->mode_kick_ms, SDE_MODE_GC_IDLE_MS);
+		mod_delayed_work(system_wq, &sde_crtc->mode_kick_work,
+				 msecs_to_jiffies(delay));
+	} else {
+		cancel_delayed_work(&sde_crtc->mode_kick_work);
+	}
+
+	if (!mode_changed && !reblend) {
 		/* nothing changed: only a running fade needs this commit */
 		if (!sde_crtc->mode_gc_from)
 			return;
@@ -3603,7 +3652,7 @@ void sde_cp_crtc_destroy_properties(struct drm_crtc *crtc)
 	}
 
 	cancel_delayed_work_sync(&sde_crtc->mode_kick_work);
-	cancel_work_sync(&sde_crtc->mode_gc_level_work);
+	cancel_delayed_work_sync(&sde_crtc->mode_gc_level_work);
 
 	list_for_each_entry_safe(prop_node, n, &sde_crtc->cp_feature_list,
 				 cp_feature_list) {

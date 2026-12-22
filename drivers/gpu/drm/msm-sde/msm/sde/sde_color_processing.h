@@ -11,6 +11,9 @@
 
 #define PA_HIST_BUFFER_NUM 3
 
+/* Leave time for a continuous 30 fps producer to supply the next frame. */
+#define SDE_MODE_GC_IDLE_MS 50
+
 /**
  * struct sde_cp_node - structure to define color processing
  *                      property info
@@ -248,6 +251,12 @@ void sde_cp_crtc_init(struct drm_crtc *crtc);
  * @conn: connector of the panel; reloads GC if the blend step moved
  */
 void sde_cp_gc_level_changed(struct drm_connector *conn);
+
+/**
+ * sde_cp_crtc_gc_needs_update - check whether the current mode's GC is stale
+ * @crtc: CRTC with its modeset lock and crtc_cp_lock held
+ */
+bool sde_cp_crtc_gc_needs_update(struct drm_crtc *crtc);
 
 /**
  * sde_cp_crtc_install_properties(): Installs the color processing

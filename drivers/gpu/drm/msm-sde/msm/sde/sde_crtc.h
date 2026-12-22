@@ -566,6 +566,7 @@ struct sde_crtc_hal_funcs {
  * @mode_kick_work: sends frames after a mode switch
  * @mode_kick_left: frames still to send
  * @mode_kick_ms: time between those frames
+ * @mode_kick_last_frame: last non-injected frame, protected by crtc_cp_lock
  * @mode_gc_start: when the fade started
  * @mode_gc: the GC table with that map applied
  * @is_waiting_for_hw_fence: true if hw-fence backed input fence is not signaled prior to
@@ -717,12 +718,13 @@ struct sde_crtc {
 	u32 mode_gc_dc;
 	const u32 *mode_gc_levels;
 	u32 mode_gc_count;
-	struct work_struct mode_gc_level_work;
+	struct delayed_work mode_gc_level_work;
 	u32 mode_gc_blend[MSM_GC_MAP_LEN];
 	const u32 *mode_gc_from;
 	struct delayed_work mode_kick_work;
 	u32 mode_kick_left;
 	u32 mode_kick_ms;
+	unsigned long mode_kick_last_frame;
 	ktime_t mode_gc_start;
 	struct drm_msm_pgc_lut mode_gc;
 	bool is_waiting_for_hw_fence;
@@ -798,9 +800,11 @@ struct sde_line_insertion_param {
 				of loopback mode
  * @cac_mixer_roi: stores the mixer width and height for loopback mixers in crtc
  * @num_prim_mixers: number of mixers driving the primary display in loopback usecase
+ * @mode_kick: this commit supplies a driver-injected GC refresh
  */
 struct sde_crtc_state {
 	struct drm_crtc_state base;
+	bool mode_kick;
 
 	struct drm_connector *connectors[MAX_CONNECTORS];
 	int num_connectors;

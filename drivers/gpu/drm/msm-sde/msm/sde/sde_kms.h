@@ -1073,6 +1073,6 @@ struct sde_wb_device;
 void sde_kms_populate_wb_dnsc_caps(struct sde_kms *sde_kms,
 		struct sde_wb_device *wb_dev);
 
-int sde_kms_crtc_null_commit(struct drm_crtc *crtc);
+int sde_kms_crtc_null_commit(struct drm_crtc *crtc, bool mode_kick);
 
 #endif /* __sde_kms_H__ */

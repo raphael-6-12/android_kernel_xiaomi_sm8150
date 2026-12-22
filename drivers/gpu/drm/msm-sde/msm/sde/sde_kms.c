@@ -5212,13 +5212,21 @@ end:
 	return ret;
 }
 
-/* commit the crtc's current state again, to send the panel one more frame */
-int sde_kms_crtc_null_commit(struct drm_crtc *crtc)
+/*
+ * Commit the crtc's current state again, to send the panel one more frame:
+ * to settle a mode switch (@mode_kick), or to load a new GC blend. Returns
+ * -EAGAIN without a commit while the crtc is busy with real frames.
+ */
+int sde_kms_crtc_null_commit(struct drm_crtc *crtc, bool mode_kick)
 {
 	struct drm_device *dev = crtc->dev;
+	struct msm_drm_private *priv = dev->dev_private;
+	struct sde_crtc *sde_crtc = to_sde_crtc(crtc);
 	struct drm_modeset_acquire_ctx ctx;
 	struct drm_atomic_state *state;
 	struct drm_crtc_state *crtc_state;
+	unsigned long flags, idle_until;
+	bool pending, needed;
 	int ret;
 
 	drm_modeset_acquire_init(&ctx, 0);
@@ -5232,14 +5240,33 @@ int sde_kms_crtc_null_commit(struct drm_crtc *crtc)
 retry:
 	crtc_state = drm_atomic_get_crtc_state(state, crtc);
 	ret = PTR_ERR_OR_ZERO(crtc_state);
-	if (!ret && crtc_state->active)
+	if (!ret && crtc_state->active) {
+		/* The CRTC lock excludes new submissions; avoid queued ones too. */
+		spin_lock_irqsave(&priv->pending_crtcs_event.lock, flags);
+		pending = priv->pending_crtcs & BIT(drm_crtc_index(crtc));
+		spin_unlock_irqrestore(&priv->pending_crtcs_event.lock, flags);
+		mutex_lock(&sde_crtc->crtc_cp_lock);
+		needed = mode_kick ? sde_crtc->mode_kick_left :
+			sde_cp_crtc_gc_needs_update(crtc);
+		idle_until = sde_crtc->mode_kick_last_frame +
+			msecs_to_jiffies(mode_kick ?
+				max_t(u32, sde_crtc->mode_kick_ms, SDE_MODE_GC_IDLE_MS) :
+				SDE_MODE_GC_IDLE_MS);
+		if (needed && (pending || time_before(jiffies, idle_until)))
+			ret = -EAGAIN;
+		mutex_unlock(&sde_crtc->crtc_cp_lock);
+		if (!needed || ret)
+			goto put_state;
+		to_sde_crtc_state(crtc_state)->mode_kick = true;
 		ret = drm_atomic_commit(state);
+	}
 	if (ret == -EDEADLK) {
 		drm_atomic_state_clear(state);
 		drm_modeset_backoff(&ctx);
 		goto retry;
 	}
 
+put_state:
 	drm_atomic_state_put(state);
 fini:
 	drm_modeset_drop_locks(&ctx);

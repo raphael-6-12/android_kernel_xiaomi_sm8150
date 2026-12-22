@@ -6550,6 +6550,7 @@ static struct drm_crtc_state *sde_crtc_duplicate_state(struct drm_crtc *crtc)
 			&cstate->property_state, cstate->property_values);
 	mutex_unlock(&sde_crtc->property_info.property_lock);
 	sde_cp_duplicate_state_info(&old_cstate->base, &cstate->base);
+	cstate->mode_kick = false;
 
 	/* duplicate base helper */
 	__drm_atomic_helper_crtc_duplicate_state(crtc, &cstate->base);
