@@ -554,6 +554,20 @@ struct sde_crtc_hal_funcs {
  * @crtc_event_cb: CRTC event callback when hw event is received
  * @do_clear_buf: Request LTM buffer clear when true
  * @dspp_pa_mode: top-level bitmask maintaining state of PA block
+ * @mode_gc_map: output map of the current mode applied to the GC table, or NULL
+ * @mode_gc_set: the mode's maps per panel brightness that mode_gc_map comes from
+ * @mode_gc_key: brightness step mode_gc_map was blended for
+ * @mode_gc_dc: DC dimming gain step mode_gc_map was blended for, 0 for none
+ * @mode_gc_blend: mode_gc_map, blended for the current brightness
+ * @mode_gc_levels: panel levels of mode_gc_set's maps
+ * @mode_gc_count: number of those maps, 0 without a set
+ * @mode_gc_level_work: reloads GC after a level change outside a commit
+ * @mode_gc_from: map being faded from, NULL for none
+ * @mode_kick_work: sends frames after a mode switch
+ * @mode_kick_left: frames still to send
+ * @mode_kick_ms: time between those frames
+ * @mode_gc_start: when the fade started
+ * @mode_gc: the GC table with that map applied
  * @is_waiting_for_hw_fence: true if hw-fence backed input fence is not signaled prior to
  *                           commit prepare
  * @rgb_hist_en: Enable collection of RGB histogram data when true
@@ -697,6 +711,20 @@ struct sde_crtc {
 	bool do_clear_buf;
 
 	struct cp_pa_mode dspp_pa_mode;
+	const u32 *mode_gc_map;
+	const u32 *mode_gc_set;
+	u32 mode_gc_key;
+	u32 mode_gc_dc;
+	const u32 *mode_gc_levels;
+	u32 mode_gc_count;
+	struct work_struct mode_gc_level_work;
+	u32 mode_gc_blend[MSM_GC_MAP_LEN];
+	const u32 *mode_gc_from;
+	struct delayed_work mode_kick_work;
+	u32 mode_kick_left;
+	u32 mode_kick_ms;
+	ktime_t mode_gc_start;
+	struct drm_msm_pgc_lut mode_gc;
 	bool is_waiting_for_hw_fence;
 
 	bool rgb_hist_en;

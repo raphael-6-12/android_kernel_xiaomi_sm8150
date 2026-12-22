@@ -10,6 +10,7 @@
 #include <linux/vmalloc.h>
 #include "sde_kms.h"
 #include "sde_connector.h"
+#include "sde_color_processing.h"
 #include "sde_encoder.h"
 #include "sde_fence.h"
 #include "msm_cooling_device.h"
@@ -455,6 +456,7 @@ static int sde_backlight_device_update_status(struct backlight_device *bd)
 			mutex_unlock(&c_conn->bl_vrr.bl_lock);
 		}
 		c_conn->unset_bl_level = 0;
+		sde_cp_gc_level_changed(&c_conn->base);
 	}
 
 done:
@@ -4298,6 +4300,24 @@ const char *sde_conn_get_topology_name(struct drm_connector *conn,
 	}
 
 	return e_topology_name[topology_idx].name;
+}
+
+u32 sde_connector_get_gc_level(struct drm_connector *connector, u32 *dc_gain)
+{
+	struct dsi_display *display = _sde_connector_get_display(to_sde_connector(connector));
+	struct dsi_panel *panel = display ? display->panel : NULL;
+
+	*dc_gain = 0;
+	if (!panel)
+		return 0;
+
+	/* DC dimming runs the panel at the threshold and scales the pixels */
+	if (READ_ONCE(panel->dc_applied)) {
+		*dc_gain = READ_ONCE(panel->dc_gain);
+		return panel->bl_config.dc_threshold;
+	}
+
+	return READ_ONCE(panel->dc_bl);
 }
 
 int sde_connector_esd_status(struct drm_connector *conn)

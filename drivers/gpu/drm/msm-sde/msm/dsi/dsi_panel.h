@@ -407,7 +407,11 @@ struct dsi_panel {
 	bool dc_user;
 	bool dc_applied;
 	u32 dc_gain;
+	/* the CRC set must be sent again (a new timing has its own) */
+	bool dc_resend;
 	u32 dc_bl;
+	/* panel level written while the CRC is on, 0 when it is off */
+	u32 dc_level;
 	struct drm_panel drm_panel;
 	struct mipi_dsi_host *host;
 	struct device *parent;

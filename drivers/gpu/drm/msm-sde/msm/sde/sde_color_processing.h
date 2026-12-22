@@ -244,6 +244,12 @@ struct sde_qrtc_buffer {
 void sde_cp_crtc_init(struct drm_crtc *crtc);
 
 /**
+ * sde_cp_gc_level_changed - the panel level a mode's GC maps follow changed
+ * @conn: connector of the panel; reloads GC if the blend step moved
+ */
+void sde_cp_gc_level_changed(struct drm_connector *conn);
+
+/**
  * sde_cp_crtc_install_properties(): Installs the color processing
  *                                properties for a crtc.
  *                                Should be called during crtc initialization.

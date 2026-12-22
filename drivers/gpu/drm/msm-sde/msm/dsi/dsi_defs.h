@@ -795,11 +795,21 @@ struct dsi_host_config {
  * @disable_rsc_solver: Dynamically disable RSC solver for the timing mode.
  * @mode_idx:	Mode index as defined by devicetree
  */
+#define DSI_BL_CURVE_MAX 16
+
 struct dsi_display_mode_priv_info {
 	struct dsi_panel_cmd_set cmd_sets[DSI_CMD_SET_TOTAL_SIZE];
 
 	u32 *phy_timing_val;
 	u32 phy_timing_len;
+
+	/* the panel is only tuned for one rate: correct the others */
+	u32 bl_curve[DSI_BL_CURVE_MAX];
+	u32 bl_curve_len;
+	u32 gc_map_count;
+	u32 gc_map_levels[MSM_GC_MAP_LEVELS];
+	/* gc_map_count * MSM_GC_MAP_LEN values, only for modes that have maps */
+	u32 *gc_map;
 
 	u32 panel_jitter_numer;
 	u32 panel_jitter_denom;
